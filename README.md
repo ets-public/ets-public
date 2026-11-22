@@ -15,7 +15,7 @@ A free Android app for tracking your protocol: injections, orals and supplements
 
 ## Free edition and licence
 
-This free edition is the injection tracker. A licence adds **training** (workouts, records, GPS runs), **blood tests** (PDF import, markers over time, on the levels chart) and **health** (Health Connect, readiness, live heart rate). It's a one-off payment, by card or bitcoin: https://enhancedtraining.app/pricing/
+This free edition is the injection tracker. A licence adds **training** (workouts, records, GPS runs), **blood tests** (PDF import, markers over time, on the levels chart) and **health** (Health Connect, readiness, live heart rate). It's a one-off payment, by card: https://enhancedtraining.app/pricing/
 
 Both editions get every fix, including security fixes, at the same time.
 
