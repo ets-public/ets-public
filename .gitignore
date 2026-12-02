@@ -5,5 +5,6 @@ dist-www/
 signing/
 *.apk
 build-log.txt
-www/fonts/
+www/fonts/*
+!www/fonts/pdf/
 www/vendor/

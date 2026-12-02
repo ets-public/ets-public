@@ -2,6 +2,39 @@
 
 Every version, newest first. Training, blood tests and health need a licence; everything else is in the free edition.
 
+## 1.0.8 · 2 Dec 2026
+
+### Licence
+
+- Every licence now includes all future updates, with nothing to renew
+- Progress photos can go in a backup. Back up now and Share backup ask whether to include them, and Restore puts them back
+- Calculated free testosterone in Labs when a test has total testosterone and SHBG but no free T
+- Rewind plays at a pace you can watch, with 1x, 2x and 4x speeds
+- On-device AI reads photos without holding up the screen
+
+### Both editions
+
+- The app in Russian: Setup > App settings > Language (Automatic, English or Русский). Your log, backups and exports stay the same whatever the language
+- Daily schedules: fixed a bug where, after about 11 days of daily doses, today could count as done from yesterday's dose, so today's reminder didn't come. Doses taken a day early now show as "Taken early" on the calendar
+- Spreadsheet import reads thousands correctly: "5,000 IU" is 5000, not 5. A number that could be read two ways is flagged for you to check
+- Injectables in IU, such as hCG or growth hormone: strength in IU/mL or IU per vial, with the draw, stock, levels chart and doctor report in IU
+- Syringe type for each compound: insulin U-100 (0.3, 0.5 or 1 mL), U-40, or a syringe marked in mL. The draw always says which scale it uses
+- Supplies: needles, syringes, swabs, bacteriostatic water and a sharps bin. Each injection uses them up, and Today warns before they run out or the bin is nearly full
+- Site reactions: note a reaction on a dose. History > Sites shows where reactions happen, and each dose keeps its batch, syringe and needle
+- Batches: see each batch's dates, doses and reactions in Stock
+- Blends such as Sustanon 250: each part has its own strength and half-life, with a line per part on the levels chart
+- Nasal sprays and under-the-tongue drops
+- Doctor report PDF is much smaller (about 0.2 MB instead of up to 9 MB), so it sends easily
+- Levels chart: short half-lives no longer miss their peaks. The chart shows the amount remaining, not a blood level
+- Backups to Documents work on Android 9 and 10
+- App lock: nothing is shown behind the lock screen until you unlock
+- Restoring a backup keeps your Supplies list
+- A cleaner look throughout: titles and long names fit on small phones, bigger buttons, clearer labels, and the form no longer shows under the Save button
+- The usage count keeps nothing at all when it's turned off
+- Google sign-out tells you if the app's access couldn't be removed from your Google account
+- The first screen and About say that ETS is a tracker, not medical advice
+- Web app on a computer: an "Install on this computer" button in Chrome and Edge
+
 ## 1.0.7 · 16 Oct 2026
 
 ### Licence

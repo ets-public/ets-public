@@ -6,13 +6,18 @@ const want = { 'ibm-plex-sans': [400, 500, 600, 700], 'ibm-plex-mono': [400, 500
 let n = 0;
 for (const [pkg, weights] of Object.entries(want)) {
   for (const w of weights) {
-    const f = `${pkg}-latin-${w}-normal.woff2`;
-    const src = path.join(__dirname, '..', 'node_modules', '@fontsource', pkg, 'files', f);
-    if (!fs.existsSync(src)) { console.error('missing font file: ' + src); process.exitCode = 1; continue; }
-    fs.copyFileSync(src, path.join(out, f)); n++;
+    // latin for English, cyrillic for Russian (styles.css gives the cyrillic files a unicode-range, so they load only when needed)
+    for (const subset of ['latin', 'cyrillic']) {
+      const f = `${pkg}-${subset}-${w}-normal.woff2`;
+      const src = path.join(__dirname, '..', 'node_modules', '@fontsource', pkg, 'files', f);
+      if (!fs.existsSync(src)) { console.error('missing font file: ' + src); process.exitCode = 1; continue; }
+      fs.copyFileSync(src, path.join(out, f)); n++;
+    }
   }
 }
 console.log(`copied ${n} font files to www/fonts`);
+// www/fonts/pdf holds IBM Plex Sans as TrueType (Latin + Cyrillic) for the Russian doctor report: jsPDF's built-in fonts
+// have no Cyrillic. The two files are kept in the repo (made once from @ibm/plex-sans with fonttools' pyftsubset).
 
 // pdf.js for reading lab report PDFs (served as .js so the Android WebView gives it a JavaScript MIME type)
 const vendor = path.join(__dirname, '..', 'www', 'vendor');

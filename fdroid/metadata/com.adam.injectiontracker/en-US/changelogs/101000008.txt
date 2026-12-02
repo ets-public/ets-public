@@ -1,0 +1,3 @@
+• The app in Russian: Setup > App settings > Language (Automatic, English or Русский). Your log, backups and exports stay the same whatever the language
+• Daily schedules: fixed a bug where, after about 11 days of daily doses, today could count as done from yesterday's dose, so today's reminder didn't come. Doses taken a day early now show as "Taken early" on the calendar
+• More: https://enhancedtraining.app/changelog/

@@ -162,9 +162,10 @@ jobs:
           fp=$(cat fingerprint.txt)
           url=$(sed -n 's/^repo_url: *//p' fdroid/config.yml)
           host_path=${url#https://}
+          fp_grouped=$(echo "$fp" | sed 's/..../& /g; s/ $//')
           mkdir -p site
           cp -r fdroid/repo site/repo
-          sed -e "s|__URL__|$url|g" -e "s|__HOSTPATH__|$host_path|g" -e "s|__FP__|$fp|g" fdroid/index.html > site/index.html
+          sed -e "s|__URL__|$url|g" -e "s|__HOSTPATH__|$host_path|g" -e "s|__FPG__|$fp_grouped|g" -e "s|__FP__|$fp|g" fdroid/index.html > site/index.html
           cp version.txt site/version.txt
           touch site/.nojekyll
 

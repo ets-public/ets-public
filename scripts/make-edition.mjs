@@ -4,11 +4,13 @@
 //       copies the web app to <out dir>, keeps or removes the premium code, writes build-info.js
 //       --platform web: the installable web app for iPhone and browsers (manifest, offline service worker,
 //       Home Screen icons, hosting headers); the app hides what only works on Android
+//       --store play: the free edition for Google Play (no licence pages, links or sections; see playStore() in app.js)
 //   node scripts/make-edition.mjs android <free|premium>
 //       puts the right native plugins, MainActivity and AndroidManifest into android/ (run after `cap add android`)
 //   node scripts/make-edition.mjs check
 //       builds both editions in memory and checks them (no leftover markers, valid JavaScript,
-//       and nothing in the free edition refers to code that only exists in the premium one)
+//       nothing in the free edition refers to code that only exists in the premium one, and the
+//       languages in www/i18n are whole: every edition is a copy of www, so all of them carry these)
 //
 // In www/app.js:
 //   /*<premium>*/ … /*</premium>*/   training, labs and health: removed from the free edition
@@ -70,7 +72,7 @@ function makeWeb(edition, src, out, opts) {
   syntaxCheck(js, `${edition}/app.js`);
   writeFileSync(join(out, 'app.js'), js);
   // built: the day this version was made; a licence unlocks versions made while it covered updates
-  const info = { version: opts.version || 'dev', edition, siteUrl: opts.site || '', ...(opts.version ? { built: new Date().toISOString().slice(0, 10) } : {}), ...(opts.platform === 'web' ? { platform: 'web' } : {}) };
+  const info = { version: opts.version || 'dev', edition, siteUrl: opts.site || '', ...(opts.version ? { built: new Date().toISOString().slice(0, 10) } : {}), ...(opts.platform === 'web' ? { platform: 'web' } : {}), ...(opts.store ? { store: opts.store } : {}) };
   if (edition === 'premium' && opts.keys) info.licenceKeys = JSON.parse(opts.keys);
   writeFileSync(join(out, 'build-info.js'), `window.ETS_BUILD = ${JSON.stringify(info)};\n`);
   // the app talks to the licence server (the full app: licences and updates; every edition: the anonymous daily usage
@@ -80,7 +82,7 @@ function makeWeb(edition, src, out, opts) {
     writeFileSync(ip, readFileSync(ip, 'utf8').replace("connect-src 'self'", `connect-src 'self' ${info.siteUrl}`));
   }
   if (opts.platform === 'web') makePwa(out, info);
-  console.log(`web: ${edition} edition ${info.version}${opts.platform === 'web' ? ' (web app)' : ''} -> ${out}`);
+  console.log(`web: ${edition} edition ${info.version}${opts.platform === 'web' ? ' (web app)' : ''}${opts.store ? ` (${opts.store})` : ''} -> ${out}`);
 }
 
 /* The installable web app: manifest, icons, iPhone Home Screen tags, an offline service worker, hosting headers. */
@@ -119,7 +121,7 @@ function makePwa(out, info) {
   X-Content-Type-Options: nosniff
   X-Frame-Options: DENY
   Referrer-Policy: no-referrer
-  Permissions-Policy: camera=(self), microphone=(), geolocation=(), payment=(), usb=(), bluetooth=()
+  Permissions-Policy: camera=(self), microphone=(), geolocation=(), payment=(), usb=()
   Strict-Transport-Security: max-age=31536000
   X-Robots-Tag: noindex
 /sw.js
@@ -162,7 +164,7 @@ self.addEventListener('fetch', e => {
 `);
 }
 
-const PREMIUM_PLUGINS = ['HealthDataPlugin', 'HeartRatePlugin', 'TrackerPlugin', 'AppUpdatePlugin', 'OnDeviceAIPlugin'];
+export const PREMIUM_PLUGINS = ['HealthDataPlugin', 'HeartRatePlugin', 'TrackerPlugin', 'AppUpdatePlugin', 'OnDeviceAIPlugin'];
 const PREMIUM_DEPS = ['implementation "androidx.health.connect:connect-client:1.1.0"', 'implementation "com.google.mlkit:genai-prompt:1.0.0-beta4"', 'implementation "com.google.mlkit:text-recognition:16.0.1"'];
 export function freeManifest(xml) {
   const drop = [
@@ -217,7 +219,33 @@ function check() {
   const free = transformJs(src, 'free');
   for (const w of ['renderLabs', 'openLabPdfImport', 'renderWorkoutTab', 'healthSync', 'licActivate', 'edVerifyJs', 'updDownload']) if (free.includes(w)) throw new Error(`free edition still contains ${w}`);
   const man = join(ROOT, 'android-extras', 'AndroidManifest.premium.xml');
-  if (existsSync(man)) freeManifest(readFileSync(man, 'utf8'));
+  if (existsSync(man)) {
+    const prem = readFileSync(man, 'utf8');
+    // both editions write automatic backups to Documents: Android 9 and 10 need these (newer Android ignores them)
+    for (const [ed, xml] of [['premium', prem], ['free', freeManifest(prem)]]) {
+      for (const need of ['android:requestLegacyExternalStorage="true"', 'android.permission.WRITE_EXTERNAL_STORAGE', 'android.permission.READ_EXTERNAL_STORAGE']) {
+        if (!xml.includes(need)) throw new Error(`${ed} manifest is missing ${need} (Documents backups on Android 9 and 10)`);
+      }
+    }
+  }
+  // languages: www/i18n (the engine and each dictionary) and the fonts are copied into every edition with the rest of www.
+  // index.html must load the engine before app.js, each dictionary must be valid, and the Cyrillic fonts must be there.
+  const html = readFileSync(join(ROOT, 'www', 'index.html'), 'utf8');
+  if (!(html.indexOf('<script src="i18n/i18n.js">') > 0 && html.indexOf('<script src="i18n/i18n.js">') < html.indexOf('<script src="app.js">'))) throw new Error('index.html must load i18n/i18n.js before app.js');
+  const engine = readFileSync(join(ROOT, 'www', 'i18n', 'i18n.js'), 'utf8');
+  syntaxCheck(engine, 'i18n/i18n.js');
+  for (const lang of (engine.match(/LANGS = \[([^\]]*)\]/) || ['', ''])[1].split(',').map(x => x.trim().replace(/'/g, '')).filter(l => l && l !== 'en')) {
+    const f = join(ROOT, 'www', 'i18n', `${lang}.js`);
+    if (!existsSync(f)) throw new Error(`i18n/${lang}.js is missing`);
+    const box = { window: {} }; vm.runInNewContext(readFileSync(f, 'utf8'), box, { filename: `i18n/${lang}.js` });
+    const d = box.window.ETS_LANG && box.window.ETS_LANG[lang];
+    if (!d || !d.ui || !d.plural || !d.vocab || !d.forms) throw new Error(`i18n/${lang}.js has no dictionary for "${lang}"`);
+    for (const r of d.ask || []) { try { new RegExp(r[0]); } catch (e) { throw new Error(`i18n/${lang}.js: bad pattern in "ask": ${r[0]}`); } }
+    // a translation must keep the values of its English: {0}, {1}…
+    for (const [en, tr] of Object.entries(d.ui)) { const want = new Set(en.match(/\{\d+\}/g) || []), got = new Set((String(tr).match(/\{(\d+)[^}]*\}/g) || []).map(x => '{' + x.match(/\d+/)[0] + '}'));
+      for (const g of got) if (!want.has(g)) throw new Error(`i18n/${lang}.js: "${en.slice(0, 60)}" uses ${g}, which its English doesn't have`); }
+  }
+  for (const f of ['ibm-plex-sans-cyrillic-400-normal.woff2', 'ibm-plex-mono-cyrillic-400-normal.woff2', 'pdf/IBMPlexSans-Regular.ttf', 'pdf/IBMPlexSans-Bold.ttf']) if (!existsSync(join(ROOT, 'www', 'fonts', f))) throw new Error(`www/fonts/${f} is missing (Russian needs it)`);
   console.log(`check: both editions OK (free app.js ${Math.round(free.length / 1024)} KB, premium ${Math.round(transformJs(src, 'premium').length / 1024)} KB)`);
 }
 
@@ -235,7 +263,9 @@ if (isMain) {
       const keys = flag('--keys') || (cfg.licenceKeys && Object.keys(cfg.licenceKeys).length ? JSON.stringify(cfg.licenceKeys) : undefined);
       const platform = flag('--platform');
       if (platform && platform !== 'web') throw new Error('--platform can only be "web"');
-      makeWeb(edition, src, out, { version: flag('--version'), site: flag('--site') ?? cfg.siteUrl, keys, platform });
+      const store = flag('--store');
+      if (store && (store !== 'play' || edition !== 'free' || platform)) throw new Error('--store play is only for the free Android edition');
+      makeWeb(edition, src, out, { version: flag('--version'), site: flag('--site') ?? cfg.siteUrl, keys, platform, store });
     } else if (cmd === 'android') {
       if (!['free', 'premium'].includes(rest[0])) throw new Error('usage: android <free|premium>');
       makeAndroid(rest[0]);

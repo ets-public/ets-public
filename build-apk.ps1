@@ -37,7 +37,13 @@ try {
     New-Item -ItemType Directory -Force $toolDir | Out-Null
     $zip = Join-Path $toolDir 'jdk21.zip'
     $ProgressPreference = 'SilentlyContinue'
-    Invoke-WebRequest 'https://api.adoptium.net/v3/binary/latest/21/ga/windows/x64/jdk/hotspot/normal/eclipse' -OutFile $zip
+    # Adoptium's API gives the download link and its SHA-256; the zip is only unpacked if it matches
+    $assets = Invoke-RestMethod 'https://api.adoptium.net/v3/assets/latest/21/hotspot?architecture=x64&image_type=jdk&os=windows&vendor=eclipse'
+    $pkg = @($assets | ForEach-Object { $_.binary.package } | Where-Object { $_.name -like '*.zip' -and $_.checksum })[0]
+    if (-not $pkg) { throw "Couldn't find the JDK 21 download (with its checksum) on api.adoptium.net. Try again later, or install JDK 21 yourself." }
+    Invoke-WebRequest $pkg.link -OutFile $zip
+    $got = (Get-FileHash $zip -Algorithm SHA256).Hash
+    if ($got -ne $pkg.checksum.ToUpper()) { Remove-Item $zip -Force; throw "The downloaded JDK ($($pkg.name)) failed its SHA-256 check (expected $($pkg.checksum), got $got). It was deleted; run the build again." }
     Expand-Archive $zip -DestinationPath $toolDir -Force
     Remove-Item $zip
     $jdk = Get-ChildItem $toolDir -Directory -Filter 'jdk-21*' | Select-Object -First 1 -ExpandProperty FullName
@@ -70,6 +76,15 @@ try {
       $zip = Join-Path $toolDir "node-$ver-win-x64.zip"
       $ProgressPreference = 'SilentlyContinue'
       Invoke-WebRequest "https://nodejs.org/dist/$ver/node-$ver-win-x64.zip" -OutFile $zip
+      # check it against nodejs.org's published SHA-256 list before unpacking
+      $sums = (Invoke-WebRequest "https://nodejs.org/dist/$ver/SHASUMS256.txt" -UseBasicParsing).Content
+      $want = $null
+      foreach ($line in ($sums -split "`n")) {
+        if ($line -match "^([0-9a-fA-F]{64})\s+node-$([regex]::Escape($ver))-win-x64\.zip\s*$") { $want = $matches[1]; break }
+      }
+      if (-not $want) { Remove-Item $zip -Force; throw "Couldn't find node-$ver-win-x64.zip in nodejs.org's SHASUMS256.txt, so the download wasn't used." }
+      $got = (Get-FileHash $zip -Algorithm SHA256).Hash
+      if ($got -ne $want.ToUpper()) { Remove-Item $zip -Force; throw "The downloaded Node $ver failed its SHA-256 check (expected $want, got $got). It was deleted; run the build again." }
       Expand-Archive $zip -DestinationPath $toolDir -Force
       Remove-Item $zip
       $nodeDir = Get-ChildItem $toolDir -Directory -Filter 'node-v22*' | Select-Object -First 1
@@ -103,13 +118,8 @@ try {
   # notification icons: syringe (injections), dumbbell (training), heart (health)
   Copy-Item android-extras\res\drawable\ic_stat_*.xml android\app\src\main\res\drawable\ -Force
 
-  # permissions for reminders
-  $mf = 'android\app\src\main\AndroidManifest.xml'
-  $xml = Get-Content $mf -Raw
-  foreach ($p in 'POST_NOTIFICATIONS','SCHEDULE_EXACT_ALARM','RECEIVE_BOOT_COMPLETED','WAKE_LOCK') {
-    if ($xml -notmatch "android.permission.$p") { $xml = $xml -replace '</manifest>', "    <uses-permission android:name=`"android.permission.$p`" />`r`n</manifest>" }
-  }
-  Set-Content $mf $xml -NoNewline
+  # AndroidManifest.xml comes whole from android-extras\AndroidManifest.premium.xml (written by make-edition below):
+  # reminder permissions, no Android cloud backup, and Documents backups on Android 9-10 are all set there
 
   "sdk.dir=$($sdk -replace '\\','\\')" | Set-Content android\local.properties
   # Android 9 (API 28) or newer: older phones stop getting updates from 1.0.7, and every phone left
@@ -118,17 +128,23 @@ try {
   (Get-Content $vg -Raw) -replace 'minSdkVersion\s*=\s*\d+', 'minSdkVersion = 28' | Set-Content $vg -NoNewline
 
   # --- Release signing ---------------------------------------------------------
-  # Uses the same key the first (debug) build was signed with, so this installs as an
-  # UPDATE over the app already on the phone and keeps its data. The key is copied into
-  # .\signing\ — back that folder up: without it future updates can't install over this app.
-  New-Item -ItemType Directory -Force signing | Out-Null
+  # Uses the app's original signing key from .\signing\, so this installs as an UPDATE over the
+  # app already on the phone and keeps its data. Back that folder up: without it future updates
+  # can't install over this app. If the key is missing the full app's build stops: any other key
+  # (such as this PC's debug key) would make an APK that can't update existing installs.
+  # The free edition built from the public source has no signing folder: it is signed with this
+  # PC's own Android debug key and installs as a separate copy (the key is used where it is, not
+  # copied into .\signing\).
   $ks = Join-Path $PSScriptRoot 'signing\injection-tracker.keystore'
   if (-not (Test-Path $ks)) {
-    $dbg = Join-Path $env:USERPROFILE '.android\debug.keystore'
-    if (-not (Test-Path $dbg)) { throw "No signing key found at $dbg. Build once from Android Studio, or ask Claude to create a new key." }
-    Copy-Item $dbg $ks
-    Write-Host "Copied signing key to $ks  <-- BACK THIS UP"
+    if ($Edition -ne 'free') {
+      throw "The signing key is missing: $ks. Restore the signing folder from your backup and build again. (Building with any other key makes an APK that can't install over the app already on phones, so the build stopped.)"
+    }
+    $ks = Join-Path $env:USERPROFILE '.android\debug.keystore'
+    if (-not (Test-Path $ks)) { throw "No signing key found ($ks). Open Android Studio and build any project once so it makes its debug key, then run this again." }
+    Write-Host "No signing\injection-tracker.keystore: signing the free edition with this PC's debug key ($ks). It installs as a separate app, not as an update to an APK signed with another key." -ForegroundColor Yellow
   }
+  New-Item -ItemType Directory -Force signing | Out-Null
   $props = Join-Path $PSScriptRoot 'signing\keystore.properties'
   if (-not (Test-Path $props)) {
     "storeFile=$($ks -replace '\\','/')`r`nstorePassword=android`r`nkeyAlias=androiddebugkey`r`nkeyPassword=android" | Set-Content $props
@@ -172,19 +188,6 @@ try {
   # keep health data out of Android's own cloud backup and phone-to-phone transfer
   New-Item -ItemType Directory -Force android\app\src\main\res\xml | Out-Null
   Copy-Item android-extras\res\xml\*.xml android\app\src\main\res\xml\ -Force
-  $mf3 = Get-Content $mf -Raw
-  $mf3 = $mf3 -replace 'android:allowBackup="true"', 'android:allowBackup="false"'
-  if ($mf3 -notmatch 'dataExtractionRules') {
-    $mf3 = $mf3 -replace '<application', '<application android:dataExtractionRules="@xml/data_extraction_rules" android:fullBackupContent="@xml/backup_rules"'
-  }
-  Set-Content $mf $mf3 -NoNewline
-
-  # allow writing backups to Documents on Android 10
-  $mf2 = Get-Content $mf -Raw
-  if ($mf2 -notmatch 'requestLegacyExternalStorage') {
-    $mf2 = $mf2 -replace '<application', '<application android:requestLegacyExternalStorage="true"'
-    Set-Content $mf $mf2 -NoNewline
-  }
 
   # native plugins, MainActivity and manifest for this edition (the free app has no health, Bluetooth or GPS permissions)
   node scripts/make-edition.mjs android $Edition

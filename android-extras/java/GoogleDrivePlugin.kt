@@ -20,7 +20,9 @@ import java.io.ByteArrayOutputStream
 import java.net.HttpURLConnection
 import java.net.URL
 import java.net.URLEncoder
+import java.util.UUID
 import java.util.concurrent.Executors
+import java.util.concurrent.RejectedExecutionException
 
 /*
  * Google sign-in + backups to the app's private folder in the user's Google Drive (appDataFolder:
@@ -32,8 +34,9 @@ import java.util.concurrent.Executors
  *   status() -> {signedIn, email, name}    (never shows UI)
  *   upload({name, data, keep}) -> {id, name, modifiedTime}
  *   list() -> {files:[{id, name, modifiedTime, size}]}
- *   download({id}) -> {data}
- *   signOut({email})
+ *   download({id}) -> {data}              (backups over 50 MB are refused with code "too-big")
+ *   signOut({email}) -> {revoked}          (always resolves; revoked: false if Google couldn't remove the app's
+ *                                           access, with error: why. The app forgets the account either way.)
  * Errors use code "consent" when the user has to sign in again.
  */
 @CapacitorPlugin(name = "GoogleDrive")
@@ -47,6 +50,16 @@ class GoogleDrivePlugin : Plugin() {
     private var launcher: ActivityResultLauncher<IntentSenderRequest>? = null
     private var pendingCall: PluginCall? = null
     private var pendingNext: ((String) -> Unit)? = null
+
+    override fun handleOnDestroy() {
+        io.shutdownNow()
+        super.handleOnDestroy()
+    }
+
+    /** runs network work off the main thread; once the plugin is destroyed (executor shut down) the call is rejected */
+    private fun bg(call: PluginCall, block: () -> Unit) {
+        try { io.execute { block() } } catch (e: RejectedExecutionException) { call.reject("The app is closing.", "cancelled") }
+    }
 
     override fun load() {
         launcher = activity.activityResultRegistry.register("ets-google-auth", ActivityResultContracts.StartIntentSenderForResult()) { res ->
@@ -89,7 +102,10 @@ class GoogleDrivePlugin : Plugin() {
 
     private class HttpResult(val code: Int, val body: String)
 
-    private fun http(method: String, url: String, token: String, body: ByteArray? = null, contentType: String? = null): HttpResult {
+    private class TooBigException : Exception()
+
+    /** maxBytes: refuse (TooBigException) a response bigger than this, rather than reading it all into memory */
+    private fun http(method: String, url: String, token: String, body: ByteArray? = null, contentType: String? = null, maxBytes: Long = Long.MAX_VALUE): HttpResult {
         val c = URL(url).openConnection() as HttpURLConnection
         try {
             c.requestMethod = method
@@ -102,9 +118,20 @@ class GoogleDrivePlugin : Plugin() {
                 c.outputStream.use { it.write(body) }
             }
             val code = c.responseCode
+            if (code in 200..299 && c.contentLengthLong > maxBytes) throw TooBigException()
             val stream = if (code in 200..299) c.inputStream else c.errorStream
             val out = ByteArrayOutputStream()
-            stream?.use { it.copyTo(out) }
+            stream?.use { input ->
+                val buf = ByteArray(64 * 1024)
+                var total = 0L
+                while (true) {
+                    val n = input.read(buf)
+                    if (n < 0) break
+                    total += n
+                    if (total > maxBytes) throw TooBigException()
+                    out.write(buf, 0, n)
+                }
+            }
             return HttpResult(code, out.toString("UTF-8"))
         } finally { c.disconnect() }
     }
@@ -133,7 +160,7 @@ class GoogleDrivePlugin : Plugin() {
 
     @PluginMethod
     fun signIn(call: PluginCall) {
-        token(call, true) { t -> io.execute { val u = userInfo(t); u.put("signedIn", true); call.resolve(u) } }
+        token(call, true) { t -> bg(call) { val u = userInfo(t); u.put("signedIn", true); call.resolve(u) } }
     }
 
     @PluginMethod
@@ -143,14 +170,16 @@ class GoogleDrivePlugin : Plugin() {
             .addOnSuccessListener { r ->
                 val t = r.accessToken
                 if (r.hasResolution() || t == null) { val o = JSObject(); o.put("signedIn", false); call.resolve(o) }
-                else io.execute { val u = userInfo(t); u.put("signedIn", true); call.resolve(u) }
+                else bg(call) { val u = userInfo(t); u.put("signedIn", true); call.resolve(u) }
             }
             .addOnFailureListener { val o = JSObject(); o.put("signedIn", false); o.put("unavailable", true); call.resolve(o) }
     }
 
-    private fun listFiles(t: String): HttpResult =
+    /** onlyBackups: just this app's backup files (named ets-backup-…), for the clean-up that deletes old ones */
+    private fun listFiles(t: String, onlyBackups: Boolean = false): HttpResult =
         http("GET", "https://www.googleapis.com/drive/v3/files?spaces=appDataFolder&pageSize=100&orderBy=" +
-                URLEncoder.encode("modifiedTime desc", "UTF-8") + "&fields=" + URLEncoder.encode("files(id,name,modifiedTime,size)", "UTF-8"), t)
+                URLEncoder.encode("modifiedTime desc", "UTF-8") + "&fields=" + URLEncoder.encode("files(id,name,modifiedTime,size)", "UTF-8") +
+                (if (onlyBackups) "&q=" + URLEncoder.encode("name contains 'ets-backup' and trashed = false", "UTF-8") else ""), t)
 
     @PluginMethod
     fun upload(call: PluginCall) {
@@ -159,21 +188,23 @@ class GoogleDrivePlugin : Plugin() {
         val keep = (call.getInt("keep") ?: 10).coerceIn(1, 50)
         val interactive = call.getBoolean("interactive", false) == true
         token(call, interactive) { t ->
-            io.execute {
+            bg(call) {
                 try {
-                    val boundary = "ets" + System.currentTimeMillis()
+                    val boundary = "ets-" + UUID.randomUUID().toString()
                     val meta = JSONObject().put("name", name).put("parents", org.json.JSONArray().put("appDataFolder")).put("mimeType", "application/json")
                     val body = ("--$boundary\r\nContent-Type: application/json; charset=UTF-8\r\n\r\n$meta\r\n" +
                             "--$boundary\r\nContent-Type: application/json\r\n\r\n$data\r\n--$boundary--").toByteArray(Charsets.UTF_8)
                     val r = http("POST", "https://www.googleapis.com/upload/drive/v3/files?uploadType=multipart&fields=id,name,modifiedTime,size", t, body, "multipart/related; boundary=$boundary")
-                    if (r.code !in 200..299) return@execute fail(call, r)
-                    // keep only the newest backups
+                    if (r.code !in 200..299) return@bg fail(call, r)
+                    // keep only the newest backups (only files named like our backups are ever deleted)
                     try {
-                        val l = listFiles(t)
+                        val l = listFiles(t, onlyBackups = true)
                         if (l.code == 200) {
                             val files = JSONObject(l.body).optJSONArray("files")
                             if (files != null) for (i in keep until files.length()) {
-                                http("DELETE", "https://www.googleapis.com/drive/v3/files/" + files.getJSONObject(i).getString("id"), t)
+                                val f = files.getJSONObject(i)
+                                if (!f.optString("name").startsWith(BACKUP_PREFIX)) continue      // double-check: Drive's "contains" matches words
+                                http("DELETE", "https://www.googleapis.com/drive/v3/files/" + URLEncoder.encode(f.getString("id"), "UTF-8"), t)
                             }
                         }
                     } catch (_: Exception) {}
@@ -186,10 +217,10 @@ class GoogleDrivePlugin : Plugin() {
     @PluginMethod
     fun list(call: PluginCall) {
         token(call, call.getBoolean("interactive", false) == true) { t ->
-            io.execute {
+            bg(call) {
                 try {
                     val r = listFiles(t)
-                    if (r.code != 200) return@execute fail(call, r)
+                    if (r.code != 200) return@bg fail(call, r)
                     val files = JSONObject(r.body).optJSONArray("files") ?: org.json.JSONArray()
                     val o = JSObject(); o.put("files", JSArray(files.toString())); call.resolve(o)
                 } catch (e: Exception) { call.reject("Couldn't list backups: ${e.message}", "network") }
@@ -201,25 +232,39 @@ class GoogleDrivePlugin : Plugin() {
     fun download(call: PluginCall) {
         val id = call.getString("id") ?: return call.reject("No backup chosen.")
         token(call, call.getBoolean("interactive", false) == true) { t ->
-            io.execute {
+            bg(call) {
                 try {
-                    val r = http("GET", "https://www.googleapis.com/drive/v3/files/" + URLEncoder.encode(id, "UTF-8") + "?alt=media", t)
-                    if (r.code != 200) return@execute fail(call, r)
+                    val r = http("GET", "https://www.googleapis.com/drive/v3/files/" + URLEncoder.encode(id, "UTF-8") + "?alt=media", t, maxBytes = MAX_DOWNLOAD)
+                    if (r.code != 200) return@bg fail(call, r)
                     val o = JSObject(); o.put("data", r.body); call.resolve(o)
+                } catch (e: TooBigException) {
+                    call.reject("That backup is over ${MAX_DOWNLOAD / (1024 * 1024)} MB, too big to restore on the phone.", "too-big")
                 } catch (e: Exception) { call.reject("Download failed: ${e.message}", "network") }
             }
         }
     }
 
+    /**
+     * Removes this app's Google access. The plugin keeps no sign-in of its own (Play services holds the grant), so the
+     * app "signs out locally" by forgetting the account in JS; this always resolves so that happens even offline.
+     * revoked: false (with error) means Google still lists the app's access: the user can remove it in their
+     * Google account settings (Security > Third-party apps).
+     */
     @PluginMethod
     fun signOut(call: PluginCall) {
         val email = call.getString("email")
-        if (email.isNullOrEmpty()) return call.resolve()
+        fun notRevoked(why: String?) = call.resolve(JSObject().put("revoked", false).put("error", why ?: "Google couldn't remove the app's access."))
+        if (email.isNullOrEmpty()) return notRevoked("No Google account was given.")
         try {
             val req = RevokeAccessRequest.builder().setAccount(Account(email, "com.google")).setScopes(scopes).build()
             Identity.getAuthorizationClient(activity).revokeAccess(req)
-                .addOnSuccessListener { call.resolve() }
-                .addOnFailureListener { call.resolve() }
-        } catch (e: Throwable) { call.resolve() }
+                .addOnSuccessListener { call.resolve(JSObject().put("revoked", true)) }
+                .addOnFailureListener { e -> notRevoked(e.message) }
+        } catch (e: Throwable) { notRevoked(e.message) }
+    }
+
+    private companion object {
+        const val BACKUP_PREFIX = "ets-backup-"
+        const val MAX_DOWNLOAD = 50L * 1024 * 1024
     }
 }
