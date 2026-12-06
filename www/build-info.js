@@ -1,2 +1,2 @@
 /* Written by the build. This default is for testing in a browser. */
-window.ETS_BUILD = {"version":"1.0.8","edition":"free","siteUrl":"https://enhancedtraining.app"};
+window.ETS_BUILD = {"version":"1.0.9","edition":"free","siteUrl":"https://enhancedtraining.app"};

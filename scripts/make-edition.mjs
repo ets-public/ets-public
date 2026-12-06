@@ -4,9 +4,12 @@
 //       copies the web app to <out dir>, keeps or removes the premium code, writes build-info.js
 //       --platform web: the installable web app for iPhone and browsers (manifest, offline service worker,
 //       Home Screen icons, hosting headers); the app hides what only works on Android
-//       --store play: the free edition for Google Play (no licence pages, links or sections; see playStore() in app.js)
-//   node scripts/make-edition.mjs android <free|premium>
-//       puts the right native plugins, MainActivity and AndroidManifest into android/ (run after `cap add android`)
+//       --store play: the free edition for Google Play (no licence pages, links or sections; see playStore() in app.js).
+//       Code between /*<noplay>*/ and /*</noplay>*/ is cut out, the language files lose their lines about those
+//       compounds, the app is called PLAY_NAME, and the build stops if a PLAY_TERMS word is left (playScan)
+//   node scripts/make-edition.mjs android <free|premium|play>
+//       puts the right native plugins, MainActivity and AndroidManifest into android/ (run after `cap add android`);
+//       play: the free app with its own package id and name, without the launcher provider or exact alarms
 //   node scripts/make-edition.mjs check
 //       builds both editions in memory and checks them (no leftover markers, valid JavaScript,
 //       nothing in the free edition refers to code that only exists in the premium one, and the
@@ -24,13 +27,40 @@ import vm from 'node:vm';
 const ROOT = join(dirname(fileURLToPath(import.meta.url)), '..');
 const PREMIUM_RE = /\/\*<premium>\*\/[\s\S]*?\/\*<\/premium>\*\//g;
 const FREE_RE = /\/\*<free>[\s\S]*?<\/free>\*\//g;
+const NOPLAY_RE = /\/\*<noplay>\*\/[\s\S]*?\/\*<\/noplay>\*\//g;
 
-export function transformJs(src, edition) {
+/* Google Play: the package id and name of the Play copy (a separate app from the website / F-Droid one, so a Play
+   update can never replace the full app), and words that mustn't be anywhere in it: Play's rules on unapproved
+   substances, checked by its automated scans of the app's files as well as by reviewers. */
+export const PLAY_ID = 'app.enhancedtraining.play';
+export const PLAY_NAME = 'ETS Protocol';
+export const PLAY_TERMS = /nandrolon|trenbolon|\btren\b|masteron|drostanolon|primobolan|boldenon|equipoise|winstrol|winny|stanozolol|anavar|oxandrolon|dianabol|\bdbol\b|metandienon|methandienon|turinabol|\bbpc\b|bpc-157|tb-?500|ipamorelin|retatrutid|cagrilintid|melanotan|ghk-cu|\bcjc|sustanon|\bnpp\b|steroid|тренболон|нандролон|болденон|станозолол|винстрол|оксандролон|анавар|метандиенон|данабол|мастерон|дростанолон|примоболан|ретатрутид|кагрилинтид|ипаморелин|сустанон|стероид|анаболик/i;
+
+export function transformJs(src, edition, store) {
   let out;
   if (edition === 'free') out = src.replace(PREMIUM_RE, '').replace(/\/\*<free>/g, '').replace(/<\/free>\*\//g, '');
   else out = src.replace(FREE_RE, '').replace(/\/\*<\/?premium>\*\//g, '');
   if (/<\/?premium>|<\/?free>/.test(out)) throw new Error(`${edition}: unmatched edition marker left in app.js`);
+  out = store === 'play' ? out.replace(NOPLAY_RE, '') : out.replace(/\/\*<\/?noplay>\*\//g, '');
+  if (/<\/?noplay>/.test(out)) throw new Error(`${edition}${store ? ' ' + store : ''}: unmatched noplay marker left in app.js`);
   return out;
+}
+
+/* The Play copy's language files: lines that name a PLAY_TERMS compound are dropped (each dictionary entry is one line,
+   so the rest stays valid; the build checks the file still loads). */
+export function playLang(text) {
+  return text.split('\n').map(l => {
+    if (!PLAY_TERMS.test(l)) return l;
+    // a search feature's keywords ("compoundadd": "word word …"): keep the entry, leave out just those words
+    const kw = l.match(/^(\s*"[a-z0-9]+": ")([^"]*)(",?\s*)$/);
+    return kw ? kw[1] + kw[2].split(' ').filter(w => !PLAY_TERMS.test(w)).join(' ') + kw[3] : null;
+  }).filter(l => l !== null).join('\n');
+}
+/* every place the Play copy could still name one, with the line: the build stops if there are any */
+export function playScan(files) {
+  const hits = [];
+  for (const [name, text] of files) text.split('\n').forEach((l, i) => { const m = l.match(PLAY_TERMS); if (m) hits.push(`${name}:${i + 1} "${m[0]}"`); });
+  return hits;
 }
 
 // top-level names declared only inside premium blocks must not appear in the free edition
@@ -68,9 +98,25 @@ function makeWeb(edition, src, out, opts) {
       else cpSync(join(src, r), join(out, r));
     }
   })('');
-  const js = transformJs(readFileSync(join(src, 'app.js'), 'utf8'), edition);
+  let js = transformJs(readFileSync(join(src, 'app.js'), 'utf8'), edition, opts.store);
+  if (opts.store === 'play') js = js.replaceAll('Enhanced Training Studio', PLAY_NAME);
   syntaxCheck(js, `${edition}/app.js`);
   writeFileSync(join(out, 'app.js'), js);
+  if (opts.store === 'play') {
+    // the languages and the page title: same name, and nothing about the compounds left out
+    const langs = readdirSync(join(out, 'i18n')).filter(f => f.endsWith('.js') && f !== 'i18n.js');
+    for (const f of langs) {
+      const lf = join(out, 'i18n', f), text = playLang(readFileSync(lf, 'utf8')).replaceAll('Enhanced Training Studio', PLAY_NAME);
+      syntaxCheck(text, `play/i18n/${f}`);
+      const box = { window: {} }; vm.runInNewContext(text, box, { filename: f });
+      if (!box.window.ETS_LANG) throw new Error(`play/i18n/${f} no longer loads after leaving lines out`);
+      writeFileSync(lf, text);
+    }
+    const ip = join(out, 'index.html');
+    writeFileSync(ip, readFileSync(ip, 'utf8').replaceAll('Enhanced Training Studio', PLAY_NAME));
+    const hits = playScan([['app.js', js], ['index.html', readFileSync(ip, 'utf8')], ...langs.map(f => [`i18n/${f}`, readFileSync(join(out, 'i18n', f), 'utf8')])]);
+    if (hits.length) throw new Error(`the Google Play copy still names compounds Play's rules don't allow: ${hits.slice(0, 8).join(', ')}${hits.length > 8 ? ` and ${hits.length - 8} more` : ''}. Wrap them in /*<noplay>*/ … /*</noplay>*/ in app.js.`);
+  }
   // built: the day this version was made; a licence unlocks versions made while it covered updates
   const info = { version: opts.version || 'dev', edition, siteUrl: opts.site || '', ...(opts.version ? { built: new Date().toISOString().slice(0, 10) } : {}), ...(opts.platform === 'web' ? { platform: 'web' } : {}), ...(opts.store ? { store: opts.store } : {}) };
   if (edition === 'premium' && opts.keys) info.licenceKeys = JSON.parse(opts.keys);
@@ -166,6 +212,28 @@ self.addEventListener('fetch', e => {
 
 export const PREMIUM_PLUGINS = ['HealthDataPlugin', 'HeartRatePlugin', 'TrackerPlugin', 'AppUpdatePlugin', 'OnDeviceAIPlugin'];
 const PREMIUM_DEPS = ['implementation "androidx.health.connect:connect-client:1.1.0"', 'implementation "com.google.mlkit:genai-prompt:1.0.0-beta4"', 'implementation "com.google.mlkit:text-recognition:16.0.1"'];
+/* The Play copy: no companion launcher on Play, so no exported provider or the permission it defines; and no exact
+   alarms (Android 14+ doesn't grant them to new installs anyway, and Play limits them to alarm-clock and calendar apps).
+   Reminders still go off, within a few minutes of the time. */
+export function playManifest(xml) {
+  xml = freeManifest(xml);
+  const drop = [
+    /\s*<!-- Companion home-screen launcher[^>]*-->/g,
+    /\s*<provider\s+android:name="\.LauncherSummaryProvider"[\s\S]*?\/>/g,
+    /\s*<!-- Lets an app the user allows \(the companion launcher\)[^>]*-->/g,
+    /\s*<permission\s+android:name="[\w.]+\.permission\.READ_LAUNCHER_SUMMARY"[\s\S]*?\/>/g,
+    /\s*<uses-permission android:name="android\.permission\.SCHEDULE_EXACT_ALARM"[^>]*\/>/g,
+  ];
+  for (const re of drop) xml = xml.replace(re, '');
+  if (/LAUNCHER_SUMMARY|LauncherSummaryProvider|EXACT_ALARM/.test(xml)) throw new Error('play manifest still has the launcher provider or exact alarms');
+  // @capacitor/local-notifications adds SCHEDULE_EXACT_ALARM itself when the manifests merge: take it back out
+  // (the plugin checks canScheduleExactAlarms() and falls back to an inexact alarm)
+  xml = xml.replace('<manifest xmlns:android="http://schemas.android.com/apk/res/android">', '<manifest xmlns:android="http://schemas.android.com/apk/res/android" xmlns:tools="http://schemas.android.com/tools">');
+  if (!xml.includes('xmlns:tools=')) throw new Error('play manifest: no <manifest xmlns:android=…> line to add xmlns:tools to');
+  xml = xml.replace(/(\s*)<uses-permission android:name="android\.permission\.POST_NOTIFICATIONS"\s*\/>/, '$&$1<uses-permission android:name="android.permission.SCHEDULE_EXACT_ALARM" tools:node="remove" />');
+  if (!xml.includes('tools:node="remove"')) throw new Error('play manifest: couldn\'t add the SCHEDULE_EXACT_ALARM removal');
+  return xml;
+}
 export function freeManifest(xml) {
   const drop = [
     /\s*<intent-filter>\s*<action android:name="androidx\.health\.ACTION_SHOW_PERMISSIONS_RATIONALE"\s*\/>\s*<\/intent-filter>/g,
@@ -181,7 +249,8 @@ export function freeManifest(xml) {
   if (/health|BLUETOOTH|LOCATION|CAMERA|HrService|TrackService|INSTALL_PACKAGES/.test(xml)) throw new Error('free manifest still mentions a premium permission or service');
   return xml;
 }
-function makeAndroid(edition) {
+function makeAndroid(target) {
+  const play = target === 'play', edition = play ? 'free' : target;
   const extras = join(ROOT, 'android-extras');
   const javaDir = join(ROOT, 'android', 'app', 'src', 'main', 'java', 'com', 'adam', 'injectiontracker');
   const mfPath = join(ROOT, 'android', 'app', 'src', 'main', 'AndroidManifest.xml');
@@ -190,14 +259,20 @@ function makeAndroid(edition) {
   mkdirSync(javaDir, { recursive: true });
   for (const f of readdirSync(join(extras, 'java'))) {
     const isPremium = PREMIUM_PLUGINS.some(p => f.startsWith(p));
-    if (edition === 'free' && isPremium) { rmSync(join(javaDir, f), { force: true }); continue; }
+    if ((edition === 'free' && isPremium) || (play && f.startsWith('LauncherSummaryProvider'))) { rmSync(join(javaDir, f), { force: true }); continue; }
     let text = readFileSync(join(extras, 'java', f), 'utf8');
     if (edition === 'free' && f === 'MainActivity.java') text = text.split('\n').filter(l => !PREMIUM_PLUGINS.some(p => l.includes(`registerPlugin(${p}.class)`))).join('\n');
     writeFileSync(join(javaDir, f), text);
   }
   let xml = readFileSync(tmpl, 'utf8');
-  if (edition === 'free') xml = freeManifest(xml);
+  if (play) xml = playManifest(xml);
+  else if (edition === 'free') xml = freeManifest(xml);
   writeFileSync(mfPath, xml);
+  // package id and name: the Play copy is its own app; every other build is com.adam.injectiontracker (it installs
+  // over the app already on phones), so this is set back each time
+  const appId = play ? PLAY_ID : 'com.adam.injectiontracker', appName = play ? PLAY_NAME : 'Enhanced Training Studio';
+  const sx = join(ROOT, 'android', 'app', 'src', 'main', 'res', 'values', 'strings.xml');
+  if (existsSync(sx)) writeFileSync(sx, readFileSync(sx, 'utf8').replace(/(<string name="app_name">)[^<]*(<\/string>)/, `$1${appName}$2`));
   // libraries only the premium app uses: Health Connect, and Gemini Nano (ML Kit GenAI Prompt) with ML Kit text recognition.
   // Each is added once (after Capacitor's own line) and commented out for the free app.
   const gradle = join(ROOT, 'android', 'app', 'build.gradle');
@@ -207,13 +282,19 @@ function makeAndroid(edition) {
     if (!g.includes(dep)) g = g.replace(/^([ \t]*)implementation project\(':capacitor-android'\)/m, (m, ind) => `${m}\n${ind}${dep}`);
     g = edition === 'free' ? g.replace(new RegExp(`(?<!// \\(premium only\\) )${esc}`), off) : g.replace(off, dep);
   }
+  if (!/applicationId "[^"]*"/.test(g)) throw new Error('android/app/build.gradle has no applicationId line');
+  g = g.replace(/applicationId "[^"]*"/, `applicationId "${appId}"`);
   writeFileSync(gradle, g);
-  console.log(`android: ${edition} edition native code and manifest in place`);
+  console.log(`android: ${target} edition native code and manifest in place (${appId}, "${appName}")`);
 }
 
 function check() {
   const src = readFileSync(join(ROOT, 'www', 'app.js'), 'utf8');
   for (const ed of ['premium', 'free']) syntaxCheck(transformJs(src, ed), `${ed}/app.js`);
+  const play = transformJs(src, 'free', 'play').replaceAll('Enhanced Training Studio', PLAY_NAME);
+  syntaxCheck(play, 'play/app.js');
+  const playHits = playScan([['play app.js', play]]);
+  if (playHits.length) throw new Error(`the Google Play copy still names compounds Play's rules don't allow: ${playHits.slice(0, 8).join(', ')}`);
   const bad = danglingInFree(src).filter(n => !LOCAL_NAMES.has(n));
   if (bad.length) throw new Error('The free edition refers to premium-only code: ' + bad.join(', '));
   const free = transformJs(src, 'free');
@@ -222,7 +303,7 @@ function check() {
   if (existsSync(man)) {
     const prem = readFileSync(man, 'utf8');
     // both editions write automatic backups to Documents: Android 9 and 10 need these (newer Android ignores them)
-    for (const [ed, xml] of [['premium', prem], ['free', freeManifest(prem)]]) {
+    for (const [ed, xml] of [['premium', prem], ['free', freeManifest(prem)], ['play', playManifest(prem)]]) {
       for (const need of ['android:requestLegacyExternalStorage="true"', 'android.permission.WRITE_EXTERNAL_STORAGE', 'android.permission.READ_EXTERNAL_STORAGE']) {
         if (!xml.includes(need)) throw new Error(`${ed} manifest is missing ${need} (Documents backups on Android 9 and 10)`);
       }
@@ -245,7 +326,12 @@ function check() {
     for (const [en, tr] of Object.entries(d.ui)) { const want = new Set(en.match(/\{\d+\}/g) || []), got = new Set((String(tr).match(/\{(\d+)[^}]*\}/g) || []).map(x => '{' + x.match(/\d+/)[0] + '}'));
       for (const g of got) if (!want.has(g)) throw new Error(`i18n/${lang}.js: "${en.slice(0, 60)}" uses ${g}, which its English doesn't have`); }
   }
-  for (const f of ['ibm-plex-sans-cyrillic-400-normal.woff2', 'ibm-plex-mono-cyrillic-400-normal.woff2', 'pdf/IBMPlexSans-Regular.ttf', 'pdf/IBMPlexSans-Bold.ttf']) if (!existsSync(join(ROOT, 'www', 'fonts', f))) throw new Error(`www/fonts/${f} is missing (Russian needs it)`);
+  // the PDF fonts are kept in the repo: missing means a broken checkout. The .woff2 files are made by
+  // scripts/copy-fonts.js from node_modules (not kept in the public source), so a fresh clone only gets a warning;
+  // build-apk.ps1 runs copy-fonts before this check, so a real build always has them.
+  for (const f of ['pdf/IBMPlexSans-Regular.ttf', 'pdf/IBMPlexSans-Bold.ttf']) if (!existsSync(join(ROOT, 'www', 'fonts', f))) throw new Error(`www/fonts/${f} is missing (the Russian doctor report needs it; it is kept in the repo, so restore it from git)`);
+  const noFonts = ['ibm-plex-sans-cyrillic-400-normal.woff2', 'ibm-plex-mono-cyrillic-400-normal.woff2', 'ibm-plex-sans-latin-400-normal.woff2', 'ibm-plex-mono-latin-400-normal.woff2'].filter(f => !existsSync(join(ROOT, 'www', 'fonts', f)));
+  if (noFonts.length) console.warn(`check: warning: www/fonts/${noFonts[0]}${noFonts.length > 1 ? ` and ${noFonts.length - 1} more` : ''} not there yet. They're copied from node_modules: run "npm install" once, then "node scripts/copy-fonts.js" (or "npm run fonts"). The app falls back to system fonts without them.`);
   console.log(`check: both editions OK (free app.js ${Math.round(free.length / 1024)} KB, premium ${Math.round(transformJs(src, 'premium').length / 1024)} KB)`);
 }
 
@@ -267,7 +353,7 @@ if (isMain) {
       if (store && (store !== 'play' || edition !== 'free' || platform)) throw new Error('--store play is only for the free Android edition');
       makeWeb(edition, src, out, { version: flag('--version'), site: flag('--site') ?? cfg.siteUrl, keys, platform, store });
     } else if (cmd === 'android') {
-      if (!['free', 'premium'].includes(rest[0])) throw new Error('usage: android <free|premium>');
+      if (!['free', 'premium', 'play'].includes(rest[0])) throw new Error('usage: android <free|premium|play>');
       makeAndroid(rest[0]);
     } else if (cmd === 'check') check();
     else throw new Error('usage: web | android | check');

@@ -1,0 +1,13 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- ETS home-screen widget (EtsWidget.java). 2 x 1 cells, resizable; Android refreshes it every 30 minutes so the
+     line for a new day appears without the app being opened. -->
+<appwidget-provider xmlns:android="http://schemas.android.com/apk/res/android"
+    android:minWidth="110dp"
+    android:minHeight="40dp"
+    android:targetCellWidth="2"
+    android:targetCellHeight="1"
+    android:updatePeriodMillis="1800000"
+    android:initialLayout="@layout/ets_widget"
+    android:previewLayout="@layout/ets_widget"
+    android:resizeMode="horizontal|vertical"
+    android:widgetCategory="home_screen" />

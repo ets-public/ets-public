@@ -1,0 +1,4 @@
+• Weight chart: Protocol > History > Weight shows your weigh-ins over 4, 12 or 52 weeks, with a mark on each dose day
+• A reminder the evening before an injection: Setup > App settings > The evening before. It's off until you turn it on
+• Gels, creams, patches and pellets: new forms, with "On the skin" and "Implant" as the route
+• More: https://enhancedtraining.app/changelog/

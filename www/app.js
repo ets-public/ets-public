@@ -33,8 +33,7 @@ const SITES = {
 };
 /* Published elimination half-lives (days) for common compounds: [name, days, as published, other names]. Estimates
    from studies and product information (most via Wikipedia's pharmacology tables; hCG and somatropin from their
-   prescribing information; retatrutide from its phase 1 studies, cagrilintide from its phase 1b study in The Lancet,
-   2021); real levels vary from person to person. Only compounds with a published human figure are listed. */
+   prescribing information; the newest peptides from their published phase 1 studies); real levels vary from person to person. Only compounds with a published human figure are listed. */
 const HALF_LIVES = [
   ['Testosterone cypionate', 8, '7–8 days', ['test cyp','test c','testosterone cyp','depo-testosterone','depo testosterone','cypionate testosterone']],
   ['Testosterone enanthate', 4.5, '4–5 days', ['test e','test enanthate','testosterone enan','xyosted']],
@@ -71,7 +70,8 @@ const HALF_LIVES = [
 ];
 /* The Google Play copy leaves these out of the built-in list: Play's rules bar apps that promote substances that aren't
    approved for people, and a reviewer can't tell a list from a recommendation. Anyone can still add them by name with
-   their own half-life, and compounds already in the app keep the half-life they have. */
+   their own half-life, and compounds already in the app keep the half-life they have. The build leaves them out of the
+   Play copy's code too (the noplay markers), so the set is empty there and the filter is only a second guard. */
 const PLAY_HIDDEN = new Set(['Nandrolone decanoate','Nandrolone phenylpropionate','Trenbolone acetate','Drostanolone propionate','Boldenone undecylenate',
   'Metenolone enanthate','Stanozolol (oral)','Stanozolol (injection)','Oxandrolone','Metandienone','Retatrutide','Cagrilintide','CJC-1295 with DAC','Ipamorelin']);
 function halfLives(){ return playStore() ? HALF_LIVES.filter(h=>!PLAY_HIDDEN.has(h[0])) : HALF_LIVES; }
@@ -167,15 +167,22 @@ const isOral = c => !!c && c.form==='oral';
 const inProtocol = c => !!c && !c.stockOnly;
 /* supplements don't change hormone levels, so they'd only clutter lab timing and trend tags */
 const notSupp = c => !(isOral(c) && c.supplement);
-const PIECES = {tablet:['tablet','tablets'], capsule:['capsule','capsules'], softgel:['softgel','softgels'], scoop:['scoop','scoops'], spray:['spray','sprays'], drop:['drop','drops']};
-/* how a non-injected compound is taken: by mouth, as a nasal spray or under the tongue (it's counted in tablets,
-   sprays or drops either way) */
-const TAKEN = [['Oral','By mouth'],['Nasal','Nasal spray'],['Sublingual','Under the tongue']];
-const takenRoute = c => c && (c.route==='Nasal' || c.route==='Sublingual') ? c.route : 'Oral';
-const routeLabel = c => isOral(c) ? (c.supplement ? __('Supplement') : takenRoute(c)==='Nasal' ? __('Nasal') : takenRoute(c)==='Sublingual' ? __('Under the tongue') : __('Oral')) : __v(c.route);
+const PIECES = {tablet:['tablet','tablets'], capsule:['capsule','capsules'], softgel:['softgel','softgels'], scoop:['scoop','scoops'], spray:['spray','sprays'], drop:['drop','drops'],
+  pump:['pump','pumps'], sachet:['sachet','sachets'], patch:['patch','patches'], pellet:['pellet','pellets']};
+/* how a non-injected compound is taken: by mouth, as a nasal spray, under the tongue, on the skin (gel, cream or
+   patch) or as an implanted pellet. It's counted in its pieces either way (tablets, pumps, sachets, patches, pellets),
+   so stock, reminders and the levels estimate work as for tablets. */
+const TAKEN = [['Oral','By mouth'],['Nasal','Nasal spray'],['Sublingual','Under the tongue'],['Skin','On the skin'],['Implant','Implanted pellet']];
+const TAKEN_KEYS = new Set(TAKEN.map(x=>x[0]));
+const takenRoute = c => c && TAKEN_KEYS.has(c.route) ? c.route : 'Oral';
+const ROUTE_LABEL = {Nasal:'Nasal', Sublingual:'Under the tongue', Skin:'On the skin', Implant:'Implant', Oral:'Oral'};
+const routeLabel = c => isOral(c) ? (c.supplement ? __('Supplement') : __(ROUTE_LABEL[takenRoute(c)])) : __v(c.route);
+/* the piece a route usually comes in, picked for you until you choose one (a tablet by mouth, a pump of gel on the skin…) */
+const ROUTE_PIECE = {Nasal:'spray', Sublingual:'drop', Skin:'pump', Implant:'pellet'};
+const PIECE_ROUTE = {spray:'Nasal', drop:'Sublingual', pump:'Skin', sachet:'Skin', patch:'Skin', pellet:'Implant'};
 const pieceW = (c, n) => { const p = c && Object.prototype.hasOwnProperty.call(PIECES, c.piece) ? PIECES[c.piece] : PIECES.tablet; return __p(n, p[0], p[1]); };
 const volUnit = (c, n) => isOral(c) ? pieceW(c, n) : __v('mL');
-const contRaw = c => isOral(c) ? (c.piece==='scoop' ? 'tub' : 'bottle') : 'vial';
+const contRaw = c => isOral(c) ? (c.piece==='scoop' ? 'tub' : c.piece==='sachet' || c.piece==='patch' || c.piece==='pellet' ? 'pack' : 'bottle') : 'vial';
 const contW = c => __v(contRaw(c)), contWn = (c, n) => __p(n, contRaw(c), contRaw(c)+'s');   // "vial", and "1 vial" / "2 vials"
 const perDay = c => isOral(c) && c.perDay===2 ? 2 : 1;
 const takeText = (c, n) => `${__n(round(n, 2))} ${pieceW(c, round(n, 2))}${c && c.route==='Sublingual' ? __(' under the tongue') : ''}`;
@@ -316,7 +323,7 @@ let _hdCache = null;     // watch data with your own weigh-ins merged in; cleare
 function save(){
   _setsCache = null; _hdCache = null; _tlCache.clear(); _tlFull.clear(); _loadMap = null; _logIdx = null; _labTestsCache = null;
   clearTimeout(saveTimer);
-  saveTimer = setTimeout(()=>{ rawSet(STORE_KEY, JSON.stringify(db)); scheduleReminders(); scheduleAutoBackup(); launcherPublish(); }, 120);
+  saveTimer = setTimeout(()=>{ rawSet(STORE_KEY, JSON.stringify(db)); scheduleReminders(); scheduleAutoBackup(); launcherPublish(); widgetPublish(); }, 120);
 }
 /* write without triggering reminders/backup again (used by the backup itself) */
 function persistQuiet(){ rawSet(STORE_KEY, JSON.stringify(db)); }
@@ -344,8 +351,47 @@ function launcherSummary(){
   return {v: 1, app: 'ETS', edition: EDITION === 'free' ? 'free' : 'premium', updatedAt: new Date().toISOString(),
     names, morning: s.morning, night: s.night, doses, training};
 }
-function launcherPublish(){
+/* ================= Home-screen widget =================
+   The ETS widget (android-extras/java/EtsWidget.java) shows what's due today. The app works the text out here, in the
+   chosen language, for today and the next 7 days, and keeps it in this app's own storage (key ets-widget); the widget
+   picks the line for the day it is, so it stays right for a week without the app being opened. Compound names only
+   with Setup > App settings > Widget > Show compound names, and never while App lock is on. Nothing leaves the phone. */
+const WIDGET_KEY = 'ets-widget';
+let lastWidgetSig = null;
+function widgetData(){
+  const today = dayStart(new Date()), names = !!db.settings.widgetNames && !db.settings.lockEnabled;
+  const items = [];
+  db.compounds.filter(c=>!c.archived && inProtocol(c) && hasSchedule(c)).forEach(c=>{
+    const st = statusFor(c); if(st.paused || st.finished) return;
+    timeline(c, today, addDays(today, 21)).forEach(t=>items.push({k: ymd(t.day), time: slotTime(c, t), name: c.name, open: t.status==='due' || t.status==='missed' || t.status==='planned'}));
+  });
+  const dow = d => DOW[parseYmd(d).getDay()];
+  const timeW = x => x==='night' ? __('night') : __('morning');
+  const days = [];
+  for(let i = 0; i < 8; i++){
+    const k = ymd(addDays(today, i)), mine = items.filter(x=>x.k===k), open = mine.filter(x=>x.open);
+    const next = items.filter(x=>x.open && x.k > k).sort((a,b)=>a.k<b.k ? -1 : a.k>b.k ? 1 : a.time==='morning' ? -1 : 1)[0];
+    const nextText = next ? (names ? __`Next: ${next.name}, ${dow(next.k)} ${timeW(next.time)}` : __`Next: ${dow(next.k)} ${timeW(next.time)}`) : __('Nothing else planned in the next 3 weeks');
+    let head, sub;
+    if(open.length){
+      head = __`${open.length} ${__p(open.length, 'dose', 'doses')} due today`;
+      const times = [...new Set(open.map(x=>x.time))];
+      sub = names ? open.map(x=>x.name).join(' · ') : times.length > 1 ? __('Morning and night') : times[0]==='night' ? __('Tonight') : __('This morning');
+    } else { head = mine.length ? __('All done for today') : __('Nothing due today'); sub = nextText; }
+    days.push({d: k, head, sub});
+  }
+  return {v: 1, days, stale: __('Open ETS to update')};
+}
+function widgetPublish(){
   if(!isNative || webApp()) return;
+  let json = '';
+  try{ json = JSON.stringify(widgetData()); }catch(e){ return; }
+  if(json === lastWidgetSig) return;
+  lastWidgetSig = json;
+  rawSet(WIDGET_KEY, json);
+}
+function launcherPublish(){
+  if(!isNative || webApp() || playStore()) return;      // the Play copy has no launcher provider
   let json = '';
   if(db.settings.launcherShare){ try{ json = JSON.stringify(launcherSummary()); }catch(e){ return; } }
   const sig = json.replace(/"updatedAt":"[^"]*",?/, '');     // only write when something actually changed
@@ -648,13 +694,18 @@ function timeline(c, from, to){
 const _tlFull = new Map();
 function timelineMatch(c, to){
   const today = dayStart(new Date());
-  const created = new Date(Math.max(+dayStart(c.createdAt || today), c.scheduleSince ? +parseYmd(c.scheduleSince) : 0));
+  const added = dayStart(c.createdAt || today), since = c.scheduleSince ? dayStart(parseYmd(c.scheduleSince)) : null;
+  // from a schedule change (or a parked compound put back in use) the old schedule's logs stay with it: the first dose
+  // can't be covered by one from the day before. From when the compound was added it can: its first dose taken the
+  // day before and logged afterwards, dated then.
+  const fromChange = !!since && since >= added;
+  const created = fromChange ? since : added;
   const end = dayStart(new Date(Math.max(+dayStart(to), +today)));
-  const key = c.id + '|' + (+created) + '|' + (+end);
+  const key = c.id + '|' + (+created) + '|' + (fromChange ? 1 : 0) + '|' + (+end);
   const hit = _tlFull.get(key);
   if(hit && hit.c === c && hit.idx === _logIdx) return hit.res;
   const occ = occurrences(c, created, end);
-  const early = +addDays(created, -1);
+  const early = fromChange ? +created : +dayStart(addDays(created, -1));
   // a dose logged before 4 am belongs to the day before (last night's dose, taken after midnight)
   const logs = (logsByCompound().get(c.id) || []).map(e=>({l:e.l, day:dayStart(new Date(+e.t - 4*3600e3))}))
     .filter(x=>+x.day >= early && x.day <= today)
@@ -689,7 +740,7 @@ function timelineMatch(c, to){
   //    where the next real dose begins)
   occ.forEach((d,i)=>{
     if(match[i]) return;
-    match[i] = take(+addDays(d,-1));
+    if(!(fromChange && +d === +created)) match[i] = take(+dayStart(addDays(d,-1)));   // dayStart: where DST starts at midnight, days begin at 01:00
     if(match[i]) return;
     const next = occ[i+1] || nextOccurrence(c, d) || addDays(d, 60);
     for(let k = dayStart(addDays(d,1)); k < next && k <= today; k = dayStart(addDays(k,1))){
@@ -1316,6 +1367,8 @@ function notifCardHtml(){
       <div class="field"><label for="setMorning">${__`Morning time`}</label><input type="time" id="setMorning" value="${esc(s.morning)}"></div>
       <div class="field"><label for="setNight">${__`Night time`}</label><input type="time" id="setNight" value="${esc(s.night)}"></div>
     </div>
+    <div class="switch-row" style="border-top:1px solid var(--hair)"><div><div class="list-title">${__`The evening before`}</div><div class="list-sub">${__`Also remind you at your night time the day before each injection`}</div></div>
+      <label class="switch"><input type="checkbox" id="setRemEve" ${s.remindEve?'checked':''} ${isNative?'':'disabled'} aria-label="${__`Remind the evening before an injection`}"><span></span></label></div>
     <div class="switch-row" style="border-top:1px solid var(--hair)"><div><div class="list-title">${__`Private reminders`}</div><div class="list-sub">${__`Say "Reminder" without compound names or doses`}</div></div>
       <label class="switch"><input type="checkbox" id="setPrivNotif" ${s.privateNotifs?'checked':''} aria-label="${__`Private reminders`}"><span></span></label></div>
     <div class="switch-row" style="border-top:1px solid var(--hair)"><div><div class="list-title">${__`Stock and planning`}</div><div class="list-sub">${__`When to reorder, stock about to expire${''}`}</div></div>
@@ -2002,11 +2055,15 @@ function renderHistory(){
   const ids = new Set(db.compounds.map(c=>c.id));
   if(ui.histFilter!=='all' && ui.histFilter!=='removed' && !ids.has(ui.histFilter)) ui.histFilter='all';
   const hasRemoved = db.logs.some(l=>!ids.has(l.compoundId));
-  const hasInj = db.compounds.some(c=>!isOral(c));
-  if(!hasInj) ui.histView = 'doses';
-  const viewTabs = hasInj ? `<div class="chips hist-view" role="group" aria-label="${__`Show`}">
-    <button class="chip ${ui.histView!=='sites'?'active':''}" data-action="hist-view" data-v="doses" aria-pressed="${ui.histView!=='sites'}">${__`Doses`}</button>
-    <button class="chip ${ui.histView==='sites'?'active':''}" data-action="hist-view" data-v="sites" aria-pressed="${ui.histView==='sites'}">${__`Sites`}</button></div>` : '';
+  const hasInj = db.compounds.some(c=>!isOral(c)), hasW = (db.weights||[]).length > 0;
+  if(!hasInj && ui.histView==='sites') ui.histView = 'doses';
+  if(!hasW && ui.histView==='weight') ui.histView = 'doses';
+  const vt0 = ui.histView==='sites' || ui.histView==='weight' ? ui.histView : 'doses';
+  const viewChip = (v, l) => `<button class="chip ${vt0===v?'active':''}" data-action="hist-view" data-v="${v}" aria-pressed="${vt0===v}">${l}</button>`;
+  // Doses, Sites (with injectables) and Weight (once a weight is logged in the check-in)
+  const viewTabs = hasInj || hasW ? `<div class="chips hist-view" role="group" aria-label="${__`Show`}">
+    ${viewChip('doses', __('Doses'))}${hasInj ? viewChip('sites', __('Sites')) : ''}${hasW ? viewChip('weight', __('Weight')) : ''}</div>` : '';
+  if(ui.histView==='weight') return viewTabs + weightViewHtml();
   if(ui.histView==='sites'){
     // the compound filter: injectables only (the map is about injection sites)
     const injIds = new Set(db.compounds.filter(c=>!isOral(c)).map(c=>c.id));
@@ -2177,6 +2234,9 @@ const SEARCH_FEATURES = [
   {id:'checkin', t:__('Daily check-in'), w:__('Protocol › Today'), k:'mood energy libido sleep rate feeling journal reaction site reaction', go:{m:'inj', tab:'today', act:'checkin-open'}},
   {id:'calendar', t:__('Calendar'), w:__('Protocol'), k:'schedule month planned missed taken plan days', go:{m:'inj', tab:'calendar'}},
   {id:'history', t:__('Dose history'), w:__('Protocol › History'), k:'log past injections entries list', go:{m:'inj', tab:'history'}},
+  {id:'topical', t:__('Gels, creams, patches and pellets'), w:__('Protocol › Add or edit a compound'), k:'gel cream patch pellet pump sachet topical skin transdermal implant testogel androgel', go:{m:'inj', tab:'setup', act:'compound-add'}},
+  {id:'weightchart', t:__('Weight chart with your doses'), w:__('Protocol › History'), k:'weight chart trend bodyweight scale graph loss gain glp-1 semaglutide tirzepatide doses', go:{m:'inj', tab:'history', act:'hist-view', data:{v:'weight'}}},
+  {id:'widget', t:__('Home-screen widget'), w:__('Setup › App settings'), k:'widget home screen today due next dose', on:'native', go:{tab:'app', label:__('Home-screen widget')}},
   {id:'sitemap', t:__('Injection site map'), w:__('Protocol › History'), k:'site rotation body map glute delt quad ventroglute where inject', go:{m:'inj', tab:'history', act:'hist-view', data:{v:'sites'}}},
   {id:'reactions', t:__('Site reactions by batch, needle and site'), w:__('Protocol › History › Sites'), k:'reaction sore lump red itchy bruise heat map pip post injection pain batch lot needle gauge', go:{m:'inj', tab:'history', act:'hist-view', data:{v:'sites'}}},
   {id:'report', t:__('Doctor report (PDF)'), w:__('Protocol › History'), k:'pdf share gp physician clinic print summary export report', go:{m:'inj', tab:'history', act:'report'}},
@@ -2184,10 +2244,10 @@ const SEARCH_FEATURES = [
   {id:'stockadd', t:__('Add stock'), w:__('Protocol › Stock'), k:'new vial bottle bought order delivery inventory', go:{m:'inj', tab:'stock', act:'stock-new'}},
   {id:'supplies', t:__('Supplies (needles, swabs, sharps bin)'), w:__('Protocol › Stock'), k:'needles syringes pins swabs alcohol wipes bac water bacteriostatic sharps bin container run out consumables', go:{m:'inj', tab:'stock', label:__('Supplies')}},
   {id:'batches', t:__('Vial batches'), w:__('Protocol › Stock'), k:'batch lot number vial bottle trace compare bad batch', go:{m:'inj', tab:'stock'}},
-  {id:'blend', t:__('Blends (several compounds in one vial)'), w:__('Protocol › Add or edit a compound'), k:'blend sustanon sust mix peptide blend multi ester tri test test blend', go:{m:'inj', tab:'setup', act:'compound-add'}},
+  {id:'blend', t:__('Blends (several compounds in one vial)'), w:__('Protocol › Add or edit a compound'), k:'blend '+'sustanon sust '+'mix peptide blend multi ester tri test test blend', go:{m:'inj', tab:'setup', act:'compound-add'}},
   {id:'nasal', t:__('Nasal sprays and under-the-tongue drops'), w:__('Protocol › Add or edit a compound'), k:'nasal spray sublingual under the tongue drops troche spray pen', go:{m:'inj', tab:'setup', act:'compound-add'}},
   {id:'compounds', t:__('Compounds in your protocol'), w:__('Protocol › Setup'), k:'medication medicine drug schedule protocol regimen edit pause cycle stop end break taper delete remove dose change frequency eod twice weekly', go:{m:'inj', tab:'setup', label:__('Compounds')}},
-  {id:'compoundadd', t:__('Add a compound'), w:__('Protocol › Setup'), k:'new medication medicine drug testosterone cypionate enanthate propionate undecanoate sustanon hcg gonadotropin anastrozole arimidex letrozole exemestane aromasin tamoxifen nolvadex clomiphene clomid enclomiphene cabergoline nandrolone deca npp trenbolone tren masteron drostanolone primobolan boldenone equipoise eq winstrol stanozolol anavar oxandrolone dianabol metandienone turinabol peptide bpc tb500 ipamorelin cjc tesamorelin hgh growth hormone somatropin igf semaglutide ozempic wegovy tirzepatide mounjaro retatrutide cagrilintide pt141 vitamin d fish oil oral tablet supplement schedule', go:{m:'inj', tab:'setup', act:'compound-add'}},
+  {id:'compoundadd', t:__('Add a compound'), w:__('Protocol › Setup'), k:'new medication medicine drug testosterone cypionate enanthate propionate undecanoate '+'sustanon '+'hcg gonadotropin anastrozole arimidex letrozole exemestane aromasin tamoxifen nolvadex clomiphene clomid enclomiphene cabergoline '+'nandrolone deca npp trenbolone tren masteron drostanolone primobolan boldenone equipoise eq winstrol stanozolol anavar oxandrolone dianabol metandienone turinabol bpc tb500 ipamorelin cjc '+'peptide tesamorelin hgh growth hormone somatropin igf semaglutide ozempic wegovy tirzepatide mounjaro '+'retatrutide cagrilintide '+'pt141 vitamin d fish oil oral tablet supplement schedule', go:{m:'inj', tab:'setup', act:'compound-add'}},
   {id:'draw', t:__('Syringe draw (mL and units)'), w:__('Protocol › Add or edit a compound'), k:'syringe units ml volume draw how much insulin barrel concentration mg/ml calculator', go:{m:'inj', tab:'setup', label:__('Compounds')}},
   {id:'reconst', t:__('Reconstitution (powder and water)'), w:__('Protocol › Add or edit a compound'), k:'reconstitute bac water bacteriostatic powder peptide mix vial', go:{m:'inj', tab:'setup', act:'compound-add'}},
   {id:'lowstock', t:__('Low stock warning'), w:__('Protocol › Setup › Stock'), k:'reorder warn running out delivery days currency', go:{m:'inj', tab:'setup', sel:'#setLow'}},
@@ -2583,7 +2643,7 @@ function openUsageSheet(){
     <p class="muted" style="margin-top:-6px">${__`Only if you allow it: at most once a day, when the app is opened and online, it sends exactly this:`}</p>
     <pre class="mono small usage-json">${escV(JSON.stringify(usageBody(), null, 1))}</pre>
     <ul class="small" style="padding-left:18px">
-      <li>${__`<b>ed</b>: which app (free edition, Google Play, full app, licensed or web app). <b>ver</b>: its version.`}</li>
+      <li>${playStore() ? __`<b>ed</b>: which app (this one says Google Play). <b>ver</b>: its version.` : __`<b>ed</b>: which app (free edition, Google Play, full app, licensed or web app). <b>ver</b>: its version.`}</li>
       <li>${__`<b>d7</b>, <b>d28</b>: how many of the last 7 and 28 days it was opened. <b>age</b>: roughly how long ago it was installed.`}</li>
       <li>${webApp() ? __`<b>first</b>, <b>wk</b>, <b>mo</b>: whether this is the first count from ${thisDev()}, this week and this month, so devices can be counted without an ID.` : __`<b>first</b>, <b>wk</b>, <b>mo</b>: whether this is the first count from this phone, this week and this month, so phones can be counted without an ID.`}</li>
     </ul>
@@ -2767,16 +2827,17 @@ function editingNowAny(){ const a = document.activeElement; return !!(a && a.mat
 function aboutCardHtml(){
   const free = EDITION === 'free', link = buyLink();
   return `<div class="section-label">${__`About`}</div><div class="card">
-    <div class="kv" style="border:none; padding-top:0"><span>${__`Version`}</span><span>${escV(BUILD.version)}${free ? __(' \u00b7 free edition') : webApp() ? __(' \u00b7 web app') : ''}</span></div>
-    ${free ? `<p class="small muted" style="margin:6px 0 0">${__`The free edition covers your protocol (injections, orals and supplements), reminders, levels and backups.${playStore() ? '' : __` Training, blood tests and health come with a licence${link ? `: <a href="${esc(link)}" target="_blank" rel="noopener">${escV(link.replace(/^https:\/\//,''))}</a>` : ''}.`}`}</p>` : ''}
+    <div class="kv" style="border:none; padding-top:0"><span>${__`Version`}</span><span>${escV(BUILD.version)}${free && !playStore() ? __(' \u00b7 free edition') : webApp() ? __(' \u00b7 web app') : ''}</span></div>
+    ${free && !playStore() ? `<p class="small muted" style="margin:6px 0 0">${__`The free edition covers your protocol (injections, orals and supplements), reminders, levels and backups.${playStore() ? '' : __` Training, blood tests and health come with a licence${link ? `: <a href="${esc(link)}" target="_blank" rel="noopener">${escV(link.replace(/^https:\/\//,''))}</a>` : ''}.`}`}</p>` : ''}
     <p class="small muted" style="margin:8px 0 0">${escV(NOT_ADVICE)}</p>
+    ${playStore() && siteLink('/privacy-play/') ? `<p class="small" style="margin:8px 0 0"><a href="${esc(siteLink('/privacy-play/'))}" target="_blank" rel="noopener">${__`Privacy policy`}</a></p>` : ''}
   </div>`;
 }
 function renderAppSettings(){
   const s = db.settings;
   let html = `<button type="button" class="chip-btn" data-action="app-back" style="margin-bottom:4px">${__`\u2039 Back to setup`}</button>` + (webApp() ? calCardHtml() + webAppCardHtml() : notifCardHtml() + renderGoogleCard());
   html += `<div class="section-label">${__`Language`}</div><div class="card"><div class="field" style="margin:0"><label for="setLang">Language / Язык</label>
-    <select id="setLang">${[['auto',__('Automatic (phone language)')],['en','English'],['ru','Русский']].map(([v,l])=>`<option value="${v}" ${(s.lang==='en'||s.lang==='ru' ? s.lang : 'auto')===v?'selected':''}>${l}</option>`).join('')}</select></div></div>`;
+    <select id="setLang">${[['auto',webApp() ? __('Automatic (device language)') : __('Automatic (phone language)')],['en','English'],['ru','Русский']].map(([v,l])=>`<option value="${v}" ${(s.lang==='en'||s.lang==='ru' ? s.lang : 'auto')===v?'selected':''}>${l}</option>`).join('')}</select></div></div>`;
   if(!webApp()) html += `<div class="section-label">${__`Privacy`}</div><div class="card">
     <div class="switch-row"><div><div class="list-title">${__`App lock`}</div><div class="list-sub">${isNative && lockPlugin() ? __('Unlock with your fingerprint, face or screen lock') : __('Available in the Android app')}</div></div>
       <label class="switch"><input type="checkbox" id="setLock" ${s.lockEnabled?'checked':''} ${isNative && lockPlugin()?'':'disabled'} aria-label="${__`App lock`}"><span></span></label></div>
@@ -2788,11 +2849,17 @@ function renderAppSettings(){
 
   </div>`;
 
-  if(isNative && !webApp()) html += `<div class="section-label">${__`Home-screen launcher`}</div><div class="card">
+  if(isNative && !webApp() && !playStore()) html += `<div class="section-label">${__`Home-screen launcher`}</div><div class="card">
     <div class="switch-row"><div><div class="list-title">${__`Show today on your home screen`}</div><div class="list-sub">${__`Lets a home-screen launcher you allow show what's due and your next workout. Nothing leaves the phone. Shows even while App lock is on`}</div></div>
       <label class="switch"><input type="checkbox" id="setLauncher" ${s.launcherShare?'checked':''} aria-label="${__`Show today on your home screen`}"><span></span></label></div>
     ${s.launcherShare ? `<div class="switch-row" style="border-top:1px solid var(--hair)"><div><div class="list-title">${__`Show compound names`}</div><div class="list-sub">${__`Off: the home screen just says "1 dose due"`}</div></div>
       <label class="switch"><input type="checkbox" id="setLauncherNames" ${s.launcherNames?'checked':''} aria-label="${__`Show compound names on the home screen`}"><span></span></label></div>` : ''}
+  </div>`;
+
+  if(isNative && !webApp()) html += `<div class="section-label">${__`Home-screen widget`}</div><div class="card">
+    <p class="small" style="margin:0 0 8px">${__`Shows what's due today on your home screen. To add it, touch and hold an empty spot on the home screen, tap <b>Widgets</b> and pick <b>ETS</b>.`}</p>
+    <div class="switch-row" style="border-top:1px solid var(--hair)"><div><div class="list-title">${__`Show compound names`}</div><div class="list-sub">${s.lockEnabled ? __('Hidden while App lock is on') : __('Off: the widget just says "1 dose due today"')}</div></div>
+      <label class="switch"><input type="checkbox" id="setWidgetNames" ${s.widgetNames?'checked':''} ${s.lockEnabled?'disabled':''} aria-label="${__`Show compound names on the widget`}"><span></span></label></div>
   </div>`;
 
   const lb = s.lastBackupAt ? `${fmtDate(s.lastBackupAt)} ${fmtTime(s.lastBackupAt)}` : __('Never');
@@ -2885,12 +2952,12 @@ function openCompoundSheet(id, opts={}){
     ${''}
     <div class="field"><label for="cName">${__`Name`}</label><input id="cName" autocomplete="off" placeholder="${__`e.g. Testosterone cypionate`}" value="${nameShown(c.name)}"></div>
     <label class="switch-row" style="margin-bottom:12px"><span><span class="list-title">${__`Stock only`}</span><br><span class="list-sub">${__`Keep it in Stock for later. No reminders or doses until you start using it${ex && hasSchedule(ex) ? __('. Its schedule is kept') : ''}.`}</span></span><span class="switch"><input type="checkbox" id="cStockOnly" ${so0?'checked':''}><span></span></span></label>
-    <div class="field"><span class="field-label">${__`Form`}</span>${segHtml('cForm',[['oil',__('Oil / liquid')],['powder',__('Powder (mix with water)')],['oral',__('Tablet, spray or drops')]], c.form)}<div class="hint" id="cFormNote" hidden></div></div>
+    <div class="field"><span class="field-label">${__`Form`}</span>${segHtml('cForm',[['oil',__('Oil / liquid')],['powder',__('Powder (mix with water)')],['oral',__('Tablet, spray, drops, gel or patch')]], c.form)}<div class="hint" id="cFormNote" hidden></div></div>
     <div id="cBlendF" ${c.form==='oral'?'hidden':''}>
-      <label class="switch-row" style="margin-bottom:12px"><span><span class="list-title">${__`Blend`}</span><br><span class="list-sub">${__`Several compounds in one vial, like Sustanon or a peptide blend`}</span></span><span class="switch"><input type="checkbox" id="cBlend" ${c.blend?'checked':''}><span></span></span></label>
+      <label class="switch-row" style="margin-bottom:12px"><span><span class="list-title">${__`Blend`}</span><br><span class="list-sub">${playStore() ? __`Several compounds in one vial` : '' + __`Several compounds in one vial, like Sustanon or a peptide blend`}</span></span><span class="switch"><input type="checkbox" id="cBlend" ${c.blend?'checked':''}><span></span></span></label>
       <div id="cBlendBox" ${c.blend?'':'hidden'}>
         <div id="cParts"></div>
-        <div class="btn-row" style="margin-bottom:8px"><button type="button" class="btn btn-outline" id="cPartAdd">${__`+ Add a part`}</button><button type="button" class="btn btn-outline" id="cSust">${__`Sustanon 250`}</button></div>
+        <div class="btn-row" style="margin-bottom:8px"><button type="button" class="btn btn-outline" id="cPartAdd">${__`+ Add a part`}</button>${'' + (playStore() ? '' : `<button type="button" class="btn btn-outline" id="cSust">${__`Sustanon 250`}</button>`)}</div>
         <div class="hint" style="margin:0 0 12px">${__`The strength is the total of the parts. Each part's half-life draws its own line on the levels chart; leave it empty if there's no published figure and that part is left out.`}</div>
       </div>
     </div>
@@ -2904,7 +2971,7 @@ function openCompoundSheet(id, opts={}){
       </div>
     </div>
     <div id="oralBox" ${c.form==='oral'?'':'hidden'}>
-      <div class="field"><span class="field-label">${__`Comes as`}</span>${segHtml('cPiece', Object.keys(PIECES).map(k=>[k, PIECES[k][0][0].toUpperCase()+PIECES[k][0].slice(1)]), c.piece || 'tablet')}</div>
+      <div class="field"><span class="field-label">${__`Comes as`}</span>${segHtml('cPiece', Object.keys(PIECES).map(k=>{ const w = pieceW({piece:k}, 1); return [k, w[0].toUpperCase()+w.slice(1)]; }), c.piece || 'tablet')}</div>
       <div class="field"><span class="field-label">${__`Taken`}</span>${segHtml('cTaken', TAKEN.map(([v,l])=>[v,__(l)]), takenRoute(c))}</div>
       <div class="field"><label for="cPill"><span id="cPillLbl">${__`Each ${escV(pieceW(c.form==='oral' ? c : {piece:'tablet'}, 1))} contains`}</span> (<span class="uLbl">${escV(uL(c.unit))}</span>)</label><input id="cPill" type="number" inputmode="decimal" min="0" step="any" placeholder="${__`e.g. 10`}" value="${c.form==='oral' && c.strength ? esc(round(fromMg(c.strength, c.unit), 4)) : ''}"></div>
       <div class="field proto-only"><span class="field-label">${__`Times a day`}</span>${segHtml('cPerDay', [['1',__('Once')],['2',__('Twice (morning and night)')]], String(c.perDay===2 ? 2 : 1))}</div>
@@ -2976,7 +3043,7 @@ function openCompoundSheet(id, opts={}){
       <details class="hl-list"><summary>${__`Common half-lives`}</summary>
         <input type="search" id="cHalfFind" placeholder="${__`Find a compound`}" aria-label="${__`Find a compound`}" autocomplete="off" style="margin:8px 0">
         <div id="cHalfList">${halfLives().map((h,i)=>`<button type="button" class="hl-row" data-hl="${i}"><span>${escV(h[0])}</span><span class="mono">${escV(h[2])}</span></button>`).join('')}</div>
-        <p class="small muted" style="margin:8px 0 0">${__`Published estimates from studies and product information. Real levels vary from person to person, so treat the chart as a rough guide. ${playStore() ? __('The list is shorter in the Google Play version, to keep to Google\u2019s rules. For anything not listed, enter the figure from your prescriber or the product information.') : __('Blends (like Sustanon) and compounds without a published human figure (such as BPC-157, TB-500, melanotan II, GHK-Cu and CJC-1295 without DAC) aren\u2019t listed: use your prescriber\u2019s or the maker\u2019s figure.')}`}</p>
+        <p class="small muted" style="margin:8px 0 0">${__`Published estimates from studies and product information. Real levels vary from person to person, so treat the chart as a rough guide. ${playStore() ? __('The list is shorter in the Google Play version, to keep to Google\u2019s rules. For anything not listed, enter the figure from your prescriber or the product information.') : '' + __('Blends (like Sustanon) and compounds without a published human figure (such as BPC-157, TB-500, melanotan II, GHK-Cu and CJC-1295 without DAC) aren\u2019t listed: use your prescriber\u2019s or the maker\u2019s figure.')}`}</p>
       </details>
     </details>
     <div class="sheet-actions"><button class="btn btn-block" id="cSave">${ex?__('Save changes'):__('Add compound')}</button><div class="form-err" id="cErr" role="alert" style="margin-top:6px; min-height:0"></div></div>
@@ -3100,15 +3167,17 @@ function openCompoundSheet(id, opts={}){
     parts.splice(+b.closest('.blend-part').dataset.i, 1); partsHtml(); blendSync();
   });
   f('cPartAdd').addEventListener('click', ()=>{ if(parts.length >= 8) return toast(__('A blend can have up to 8 parts.')); parts.push({name:'', amt:null}); partsHtml(); f('cParts').lastElementChild.querySelector('input').focus(); });
+  
   // Sustanon 250's label: 30 mg propionate, 60 mg phenylpropionate, 60 mg isocaproate and 100 mg decanoate per mL.
   // Only propionate has a published half-life in the list, so the others are left for you to fill in.
-  f('cSust').addEventListener('click', ()=>{
+  if(f('cSust')) f('cSust').addEventListener('click', ()=>{
     if(segVal('cForm')!=='oil') document.querySelector('#cForm .opt[data-v="oil"]').click();
     parts = [[__('Testosterone propionate'), 30], [__('Testosterone phenylpropionate'), 60], [__('Testosterone isocaproate'), 60], [__('Testosterone decanoate'), 100]]
       .map(([name, amt])=>{ const h = halfLifeFor(name); return {name, amt, ...(h && h[0]===name ? {halfLife:h[1]} : {})}; });
     if(!f('cName').value.trim()) f('cName').value = 'Sustanon 250';
     partsHtml(); blendSync();
   });
+  
   // half-life: suggest the published figure for a compound we know, and a list to pick from
   const halfSug = ()=>{
     const h = halfLifeFor(f('cName').value), box = f('cHalfSug'), cur = num(f('cHalf').value);
@@ -3137,7 +3206,7 @@ function openCompoundSheet(id, opts={}){
   let takenSet = !!ex && isOral(ex);
   bindSeg('cTaken', ()=>{ takenSet = true; });
   bindSeg('cPiece', v=>{
-    if(!takenSet){ const r = v==='spray' ? 'Nasal' : v==='drop' ? 'Sublingual' : 'Oral';
+    if(!takenSet){ const r = PIECE_ROUTE[v] || 'Oral';
       document.querySelectorAll('#cTaken .opt').forEach(o=>{ const on = o.dataset.v===r; o.classList.toggle('active', on); o.setAttribute('aria-pressed', String(on)); }); }
     applyForm();
   });
@@ -3810,6 +3879,40 @@ function feelSvg(){
     <polyline points="${pts.map(p=>`${round(px(p.d),1)},${round(py(p.v),1)}`).join(' ')}" class="feel-line"/>
     ${pts.map(p=>`<circle cx="${round(px(p.d),1)}" cy="${round(py(p.v),1)}" r="2.6" class="feel-dot"/>`).join('')}
   </svg><div class="small muted" style="display:flex; justify-content:space-between"><span>${escV(fmtShort(start))}</span><span>${__`average of your scores, 1 to 5`}</span><span>${__`Today`}</span></div>`;
+}
+
+/* Protocol > History > Weight: the weigh-ins from the check-in as a line, with a tick under the line for each dose
+   logged (all compounds, or the one picked in the History filter), so a change in weight can be seen next to the
+   doses around it. Over 4 weeks, 12 weeks or a year. It's a record: no goal, no verdict on the change. */
+const W_RANGES = [[28, __('4 weeks')], [84, __('12 weeks')], [365, __('1 year')]];
+function weightViewHtml(){
+  const days = W_RANGES.some(([d])=>d===ui.wRange) ? ui.wRange : 84;
+  const today = dayStart(new Date()), start = addDays(today, -(days-1)), sk = ymd(start);
+  const ws = (db.weights||[]).filter(w=>w.date >= sk);
+  const comp = ui.histFilter && ui.histFilter!=='all' && ui.histFilter!=='removed' ? db.compounds.find(c=>c.id===ui.histFilter) : null;
+  const doses = db.logs.filter(l=>!l.skipped && new Date(l.date) >= start && (!comp || l.compoundId===comp.id));
+  const chips = `<div class="chips" role="group" aria-label="${__`Period`}">${W_RANGES.map(([d,l])=>`<button class="chip ${d===days?'active':''}" data-action="w-range" data-d="${d}" aria-pressed="${d===days}">${escV(l)}</button>`).join('')}</div>`;
+  const addBtn = `<button class="btn btn-outline btn-block" data-action="checkin-open" data-day="${esc(ymd(today))}" style="margin-top:12px">${weightOn(ymd(today)) ? __('Change today\u2019s weight') : __('Log today\u2019s weight')}</button>`;
+  if(ws.length < 2) return chips + `<div class="card"><div class="empty">${__`Log your weight in the daily check-in on two or more days and it shows here as a line, with your doses marked under it.`}</div>${addBtn}</div>`;
+  const kgs = ws.map(w=>w.kg), lo0 = Math.min(...kgs), hi0 = Math.max(...kgs), padK = Math.max(0.5, (hi0-lo0)*0.15), lo = lo0-padK, hi = hi0+padK;
+  const W = 320, H = 150, L = 8, R = 8, T = 10, B = 26, span = days-1;
+  const px = d => L + diffDays(d, start)/span*(W-L-R), py = kg => T + (hi-kg)/(hi-lo)*(H-T-B);
+  const pts = ws.map(w=>[round(px(parseYmd(w.date)),1), round(py(w.kg),1)]);
+  const ticks = [...new Set(doses.map(l=>round(px(dayStart(new Date(l.date))),1)))];
+  const first = ws[0], last = ws[ws.length-1], diff = last.kg - first.kg;
+  const change = Math.abs(diff) < 0.05 ? __`No change since ${fmtShort(parseYmd(first.date))}` : diff < 0 ? __`Down ${fmtWd(diff)} since ${fmtShort(parseYmd(first.date))}` : __`Up ${fmtWd(diff)} since ${fmtShort(parseYmd(first.date))}`;
+  const svg = `<svg class="w-svg" viewBox="0 0 ${W} ${H}" role="img" aria-label="${esc(__`Your weight over ${W_RANGES.find(([d])=>d===days)[1]}: from ${fmtW(first.kg)} to ${fmtW(last.kg)}, with ${doses.length} doses marked`)}">
+    <line x1="${L}" x2="${W-R}" y1="${H-B+6}" y2="${H-B+6}" class="w-axis"/>
+    ${ticks.map(x=>`<line x1="${x}" x2="${x}" y1="${H-B+2}" y2="${H-B+10}" class="w-dose"/>`).join('')}
+    <polyline points="${pts.map(p=>p.join(',')).join(' ')}" class="w-line"/>
+    ${pts.map(p=>`<circle cx="${p[0]}" cy="${p[1]}" r="2.4" class="w-dot"/>`).join('')}
+  </svg>`;
+  const recent = ws.slice(-5).reverse().map(w=>`<div class="kv"><span>${escV(fmtDate(parseYmd(w.date)))}</span><span class="mono">${escV(fmtW(w.kg))}</span></div>`).join('');
+  return chips + `<div class="card">
+    <div class="list-title">${escV(fmtW(last.kg))}</div><div class="list-sub">${escV(change)}</div>
+    ${svg}
+    <div class="small muted w-legend"><span>${escV(fmtShort(start))}</span><span><span class="w-key"></span> ${comp ? __`Doses of ${escV(comp.name)}` : __('doses logged')}</span><span>${__`Today`}</span></div>
+    <div style="margin-top:10px">${recent}</div>${addBtn}</div>`;
 }
 
 /* ---------- Vial ---------- */
@@ -4524,9 +4627,13 @@ const csvText = v => String(v==null ? '' : v).trim().replace(/^'(?=[=+\-@\t\r])/
    column: "5,000 IU" = 5000, "1,250.5" = 1250.5, "2,5" = 2.5, "1.250,5" = 1250.5. "1,250" on its own could be either:
    a column that elsewhere uses decimal commas reads it as 1.25, otherwise it's 1250, and either way the review says
    so unless the column settles it (another amount written like 1,250.5 or 2.5). Spaces and apostrophes between groups
-   of three ("1 250", "1'250") are thousands separators too.
+   of three ("1 250", "1'250") are thousands separators too. "1.250" is the mirror of it: a column that elsewhere uses
+   decimal commas (and no decimal points) reads it as 1250, otherwise it's 1.25, and the review says so either way.
+   "2.5", "0.250" and "12.5" are plain decimals.
    → {nums:[{n, rest}|null], ambiguous: how many "1,250"-style cells were read as thousands without the column saying,
-      ambiguousDec: how many were read as decimals because the column uses decimal commas} */
+      ambiguousDec: how many were read as decimals because the column uses decimal commas,
+      ambiguousDot: how many "1.250"-style cells were read as thousands because the column uses decimal commas,
+      ambiguousDotDec: how many were read as decimals (1.25)} */
 function csvAmounts(cells){
   const toks = cells.map(v=>{ const m = String(v||'').trim().replace(/^(\d{1,3})((?:[ \u00a0\u202f'\u2019]\d{3})+)(?!\d)/, (_, a, b)=>a + b.replace(/\D/g, ''))
     .match(/^(\d[\d.,]*|[.,]\d+)\s*(.*)$/); return m ? {t:m[1].replace(/[.,]$/, ''), rest:m[2]} : null; });
@@ -4539,23 +4646,25 @@ function csvAmounts(cells){
       if(/^[1-9]\d{0,2},\d{3}$/.test(t)) return 'amb';                                               // 1,250
       return /^\d*,\d+$/.test(t) ? 'comma' : 'bad';                                                  // 2,5 · 0,250 · 1250,5
     }
-    if(hasD) return /^\d*\.\d+$/.test(t) ? 'point' : /^[1-9]\d{0,2}(\.\d{3}){2,}$/.test(t) ? 'comma' : 'bad';   // 2.5 / 1.250.000
+    if(hasD) return /^[1-9]\d{0,2}\.\d{3}$/.test(t) ? 'ambDot'                                          // 1.250
+      : /^\d*\.\d+$/.test(t) ? 'point' : /^[1-9]\d{0,2}(\.\d{3}){2,}$/.test(t) ? 'comma' : 'bad';   // 2.5 / 1.250.000
     return 'int';
   };
   const kinds = toks.map(x=>x && kind(x.t));
   const sawComma = kinds.includes('comma'), sawPoint = kinds.includes('point');
   const ambComma = sawComma && !sawPoint;          // the column uses decimal commas: "1,250" is 1.25
-  let ambiguous = 0, ambiguousDec = 0;
+  let ambiguous = 0, ambiguousDec = 0, ambiguousDot = 0, ambiguousDotDec = 0;
   const nums = toks.map((x,i)=>{
     if(!x) return null;
     const k = kinds[i]; let t = x.t;
     if(k==='bad') return null;
-    if(k==='comma' || (k==='amb' && ambComma)){ if(k==='amb') ambiguousDec++; t = t.replace(/\./g, '').replace(',', '.'); }
+    if(k==='ambDot'){ if(ambComma){ ambiguousDot++; t = t.replace('.', ''); } else ambiguousDotDec++; }   // 1250 / 1.25
+    else if(k==='comma' || (k==='amb' && ambComma)){ if(k==='amb') ambiguousDec++; t = t.replace(/\./g, '').replace(',', '.'); }
     else { if(k==='amb' && (!sawPoint || sawComma)) ambiguous++; t = t.replace(/,/g, ''); }    // counted: nothing else in the column (or both kinds) to go by
     const n = parseFloat(t);
     return isFinite(n) ? {n, rest:x.rest} : null;
   });
-  return {nums, ambiguous, ambiguousDec};
+  return {nums, ambiguous, ambiguousDec, ambiguousDot, ambiguousDotDec};
 }
 /* → {rows:[{date, name, nk, amount, unit, site, notes}], names:{nk:{name,count}}, skipped:{baddate, nodose, future}} */
 function parseDoseCsv(text){
@@ -4586,7 +4695,7 @@ function parseDoseCsv(text){
   }
   if(!out.length) throw new Error(__('No doses with a date, compound and amount found in this file.'));
   out.sort((a,b)=>a.date-b.date);
-  return {rows:out, names, skipped, ambiguous:amts.ambiguous, ambiguousDec:amts.ambiguousDec};
+  return {rows:out, names, skipped, ambiguous:amts.ambiguous, ambiguousDec:amts.ambiguousDec, ambiguousDot:amts.ambiguousDot, ambiguousDotDec:amts.ambiguousDotDec};
 }
 function openDoseImport(){
   openSheet(`<h2>${__`Import doses from a CSV`}</h2>
@@ -4631,6 +4740,8 @@ function doseImportReview(data){
       <select class="di-map" data-nk="${esc(nk)}" aria-label="${__`Import ${escV(e.name)} as`}">${opt(byNorm[nk])}</select></div>`).join('')}</div>
     ${data.ambiguous ? `<p class="small" id="diAmb" style="margin:10px 0 0">${__`${data.ambiguous} ${__p(data.ambiguous,'amount','amounts')} like 1,250 read as thousands (1250). If your file uses a comma for decimals, change ${__p(data.ambiguous,'it','them')} to 1.25 in the file and import again.`}</p>` : ''}
     ${data.ambiguousDec ? `<p class="small" id="diAmbDec" style="margin:10px 0 0">${__`${data.ambiguousDec} ${__p(data.ambiguousDec,'amount','amounts')} like 1,250 read as decimals (1.25), because other amounts in the file use a comma for decimals. If you meant 1250, write ${__p(data.ambiguousDec,'it','them')} without the comma in the file and import again.`}</p>` : ''}
+    ${data.ambiguousDot ? `<p class="small" id="diAmbDot" style="margin:10px 0 0">${__`${data.ambiguousDot} ${__p(data.ambiguousDot,'amount','amounts')} like 1.250 read as thousands (1250), because other amounts in the file use a comma for decimals. If you meant 1.25, write ${__p(data.ambiguousDot,'it','them')} as 1,25 in the file and import again.`}</p>` : ''}
+    ${data.ambiguousDotDec ? `<p class="small" id="diAmbDotDec" style="margin:10px 0 0">${__`${data.ambiguousDotDec} ${__p(data.ambiguousDotDec,'amount','amounts')} like 1.250 read as decimals (1.25). If you meant 1250, write ${__p(data.ambiguousDotDec,'it','them')} without the point in the file and import again.`}</p>` : ''}
     <p class="small muted" id="diWarn" style="margin:10px 0 0"></p>
     <div class="sheet-actions"><button class="btn btn-block" id="diGo">${__`Import`}</button></div>`;
   const plan = () => {
@@ -4848,7 +4959,7 @@ function renderGoogleCard(){
   const G = gdPlugin(), c = gdCfg();
   let html = `<div class="section-label">${__`Google account`}</div><div class="card">`;
   if(!G) return html + `<p class="small muted" style="margin:0">${__`Sign in with Google to back everything up to your Google Drive. Available in the Android app.`}</p></div>`;
-  if(!c.email) return html + `<p class="small" style="margin:0 0 12px">${__`Sign in to back up everything (protocol, training, labs, health, settings) to a private folder in your Google Drive, and restore it on a new phone.`}</p>
+  if(!c.email) return html + `<p class="small" style="margin:0 0 12px">${EDITION === 'free' ? __`Sign in to back up your protocol and settings to a private folder in your Google Drive, and restore it on a new phone.` : __`Sign in to back up everything (protocol, training, labs, health, settings) to a private folder in your Google Drive, and restore it on a new phone.`}</p>
     <button class="btn btn-block" data-action="gd-signin">${__`Sign in with Google`}</button></div>`;
   html += `<div class="kv"><span>${__`Signed in`}</span><span>${escV(c.email)}</span></div>
     <div class="kv"><span>${__`Last Drive backup`}</span><span>${c.lastAt ? escV(fmtDate(c.lastAt)+' '+fmtTime(c.lastAt)) : __('Not yet')}</span></div>
@@ -5389,7 +5500,7 @@ let lastRemSig = null;
    so the native cancel + reschedule only happens when one of these actually changed. */
 function reminderSig(){
   const s = db.settings, since = ymd(addDays(new Date(), -70));
-  return JSON.stringify([ymd(new Date()), s.reminders, s.morning, s.night, s.privateNotifs, db.compounds, s.planNotifs, s.checkin, s.checkinRemind, s.leadDays,
+  return JSON.stringify([ymd(new Date()), s.reminders, s.remindEve, s.morning, s.night, s.privateNotifs, db.compounds, s.planNotifs, s.checkin, s.checkinRemind, s.leadDays,
     s.labPlan, s.labPlanFrom, (db.checkins||[]).slice(-15).map(x=>x.date), db.labs.length && labTests().length ? +labTests()[labTests().length-1].at : 0,
     db.logs.filter(l=>ymd(l.date) >= since).map(l=>[l.compoundId, l.date, !!l.skipped])]);
 }
@@ -5426,7 +5537,17 @@ async function doScheduleReminders(force){
         const dd = doseOn(c, t.day);
         if(isOral(c) && c.supplement) g.supp++; else g.items.push(`${c.name}${dd?' '+fmtAmt(dd,c.unit):''}`);
         g.ids.push(c.id);
+        if(!isOral(c)) (g.inj = g.inj || []).push(`${c.name}${dd?' '+fmtAmt(dd,c.unit):''}`);
       });
+    });
+    // the evening before: one more notification at the night time the day before each injection day, so there's time
+    // to take the vial out of the fridge, find the pins or plan the day (tablets and supplements don't get one)
+    const eve = {};
+    if(db.settings.reminders && db.settings.remindEve) Object.entries(groups).forEach(([key, g])=>{
+      if(!(g.inj && g.inj.length)) return;
+      const d = key.split('|')[0], [h,m] = hm(db.settings.night), at = addDays(parseYmd(d), -1); at.setHours(h,m,0,0);
+      if(at <= now) return;
+      const e = (eve[d] = eve[d] || {at, items:[]}); g.inj.forEach(x=>{ if(!e.items.includes(x)) e.items.push(x); });
     });
     const notifications = Object.entries(groups).map(([key, g])=>{
       const [d, time] = key.split('|');
@@ -5439,6 +5560,12 @@ async function doScheduleReminders(force){
         actionTypeId: 'DOSE', extra: {ids: g.ids, day: d, time}
       };
     });
+    Object.entries(eve).forEach(([d, e])=>notifications.push({
+      id: (Number(d.replace(/-/g,''))*10 + 2) % 2147483647,
+      title: db.settings.privateNotifs ? __('Reminder') : (e.items.length>1 ? __`Tomorrow: ${e.items.length} injections` : __('Injection tomorrow')),
+      body: db.settings.privateNotifs ? __('You have something scheduled tomorrow. Tap to open.') : e.items.join(' · '),
+      schedule: {at: e.at, allowWhileIdle: true}, channelId: 'doses', smallIcon: 'ic_stat_injection', extra: {route: 'today', day: d, eve: true}
+    }));
     // stock, blood test and check-in reminders (only with notification permission; they're never asked for from here)
     if(plan.length){
       const perm = await LN.checkPermissions().catch(()=>null);
@@ -5549,7 +5676,7 @@ async function enableReminders(on){
       let p = await LN.checkPermissions();
       if(p.display!=='granted') p = await LN.requestPermissions();
       if(p.display!=='granted'){ db.settings.reminders=false; save(); render(); return toast(__('Notifications are turned off for this app in Android settings.')); }
-      if(LN.checkExactNotificationSetting){
+      if(LN.checkExactNotificationSetting && !playStore()){      // the Google Play copy has no exact-alarm permission (Play's rules): reminders come within a few minutes
         const ex = await LN.checkExactNotificationSetting();
         if(ex && ex.exact_alarm && ex.exact_alarm!=='granted' && LN.changeExactNotificationSetting){
           toast(__('Allow "Alarms & reminders" so reminders arrive on time.'));
@@ -5641,6 +5768,7 @@ document.addEventListener('click', e=>{
     case 'cal-sel': ui.calSel = a.dataset.d; { const d=parseYmd(ui.calSel); if(d.getMonth()!==ui.calMonth.getMonth()) ui.calMonth = new Date(d.getFullYear(), d.getMonth(), 1); } render(); break;
     case 'hist-filter': ui.histFilter = a.dataset.f; render(); break;
     case 'hist-view': ui.histView = a.dataset.v; render(); $('#main').scrollTop = 0; break;
+    case 'w-range': ui.wRange = +a.dataset.d; render(); break;
     case 'site-open': openSiteSheet(a.dataset.s); break;
     case 'site-heat': ui.siteHeat = a.dataset.v === '1'; render(); break;
     
@@ -5739,6 +5867,7 @@ document.addEventListener('change', e=>{
   else if(t.id==='setSecure'){ db.settings.secureScreen = t.checked; save(); applySecureScreen(); toast(t.checked ? __('Screenshots blocked') : __('Screenshots allowed')); }
   else if(t.id==='setPrivNotif'){ db.settings.privateNotifs = t.checked; save(); toast(t.checked ? __('Reminders will not show names or doses') : __('Reminders show names and doses')); }
   else if(t.id==='setLauncher'){ db.settings.launcherShare = t.checked; save(); render(); toast(t.checked ? __('Your launcher can show today\u2019s doses') : __('Stopped sharing with your launcher')); }
+  else if(t.id==='setWidgetNames'){ db.settings.widgetNames = t.checked; save(); toast(t.checked ? __('Names show on the widget') : __('Names hidden on the widget')); }
   else if(t.id==='setLauncherNames'){ db.settings.launcherNames = t.checked; save(); toast(t.checked ? __('Names show on the home screen') : __('Names hidden on the home screen')); }
   else if(t.id==='setAutoBackup'){ db.settings.autoBackup = t.checked; save(); if(t.checked) backupNow(false); }
   else if(t.id==='setWeekly'){ db.settings.weeklyReport = t.checked; save();  toast(t.checked ? __('Weekly report notification on') : __('Weekly report notification off')); }
@@ -5753,6 +5882,7 @@ document.addEventListener('change', e=>{
   else if(t.id==='setUsage'){ db.settings.usageStats = t.checked; db.settings.usageNoticeDone = true; if(!t.checked) delete db.settings.usage; save(); if(t.checked) setTimeout(usageTick, 500); }
   else if(t.id==='setWUnit'){ db.settings.wUnit = t.value; save(); render(); }
   else if(t.id==='setCiRem'){ db.settings.checkinRemind = t.checked; save(); if(t.checked) askNotifPermission(); toast(t.checked ? __('Check-in reminder at your night time') : __('Check-in reminder off')); }
+  else if(t.id==='setRemEve'){ db.settings.remindEve = t.checked; save(); toast(t.checked ? (db.settings.reminders ? __('You\u2019ll also be reminded the evening before each injection') : __('Turn on dose reminders too: this one comes with them')) : __('No reminder the evening before')); }
   else if(t.id==='setPlanNotif'){ db.settings.planNotifs = t.checked; save(); if(t.checked) askNotifPermission(); }
   else if(t.id==='setLead'){ const n = parseInt(t.value,10); if(n>=0 && n<=120){ db.settings.leadDays = n; save(); } else t.value = leadDays(); }
   else if(t.id==='setCur'){ const v = t.value.trim().slice(0, 4); db.settings.currency = v || '$'; t.value = db.settings.currency; save(); }
@@ -5834,7 +5964,7 @@ function initNative(){
     });
     // day may have changed while in the background
     App.addListener('pause', onAppPause);
-    App.addListener('resume', ()=>{ onAppResume(); launcherPublish(); if(!sheetOpen) render(); scheduleReminders(); scheduleAutoBackup();  setTimeout(()=>gdBackup(false), 3000); });
+    App.addListener('resume', ()=>{ onAppResume(); launcherPublish(); widgetPublish(); if(!sheetOpen) render(); scheduleReminders(); scheduleAutoBackup();  setTimeout(()=>gdBackup(false), 3000); });
   }
   if(LN){
     
@@ -5931,7 +6061,7 @@ load().then(async ()=>{
   setTimeout(()=>gdBackup(false), 6000);
   
   rawSet(STORE_KEY, JSON.stringify(db)); // persist any migration
-  launcherPublish();
+  launcherPublish(); widgetPublish();
 });
 
 // expose for debugging in dev tools

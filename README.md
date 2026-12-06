@@ -1,6 +1,6 @@
 # Enhanced Training Studio · free edition
 
-Version **1.0.8** · 2 Dec 2026
+Version **1.0.9** · 7 Dec 2026
 
 A free Android app for tracking your protocol: injections, orals and supplements. Everything stays on your phone.
 
@@ -21,7 +21,7 @@ Both editions get every fix, including security fixes, at the same time.
 
 ## Install
 
-Download `ETS-free-1.0.8.apk` from this repository's **Releases** page and open it on your phone. Android asks once to allow installs from your browser. It needs Android 9 or newer.
+Download `ETS-free-1.0.9.apk` from this repository's **Releases** page and open it on your phone. Android asks once to allow installs from your browser. It needs Android 9 or newer.
 
 **Upgrading to a licence:** install the licensed app over the top. Your data stays.
 
@@ -39,7 +39,7 @@ The F-Droid repository's fingerprint (SHA-256) is `C9E1C8FE40C99F38BBC72738E6E6E
 
 ## Build it yourself
 
-You need Windows, Android Studio (for the Android SDK) and Node.js. Double-click `BUILD-APK.bat`. The script fetches a private copy of Node 22 and Java 21 if needed and builds `ETS-free-1.0.8.apk`. It's signed with your own Android debug key, so it installs as a separate copy, not as an update to the release APK.
+You need Windows, Android Studio (for the Android SDK) and Node.js. Double-click `BUILD-APK.bat`. The script fetches a private copy of Node 22 and Java 21 if needed and builds `ETS-free-1.0.9.apk`. It's signed with your own Android debug key, so it installs as a separate copy, not as an update to the release APK.
 
 ## Licence
 

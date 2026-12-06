@@ -2,6 +2,20 @@
 
 Every version, newest first. Training, blood tests and health need a licence; everything else is in the free edition.
 
+## 1.0.9 · 7 Dec 2026
+
+### Both editions
+
+- Weight chart: Protocol > History > Weight shows your weigh-ins over 4, 12 or 52 weeks, with a mark on each dose day and the change since the start
+- A reminder the evening before an injection: Setup > App settings > The evening before. It's off until you turn it on
+- Gels, creams, patches and pellets: new forms, with "On the skin" and "Implant" as the route
+- Home-screen widget: today's doses at a glance. Compound names stay hidden unless you turn them on in App settings, and always while App lock is on
+- Schedules: after you change a compound's schedule, a dose from the day before no longer counts as today's dose taken early
+- Spreadsheet import: "1.250" in a file that uses commas for decimals reads as 1250, and the review says how each one was read
+- Web app on a computer: says "this computer" instead of "this phone"
+- Sheets open cleanly, without a see-through fade
+- In Russian, the "Comes as" choices for tablets, sprays and the rest are now translated
+
 ## 1.0.8 · 2 Dec 2026
 
 ### Licence

@@ -1,9 +1,12 @@
 ﻿# Builds the Enhanced Training Studio (ETS) APK on Windows. Package id stays com.adam.injectiontracker so it installs over the old app.
 # Usage (PowerShell, in this folder):  powershell -ExecutionPolicy Bypass -File .\build-apk.ps1
 # Free edition (injections only, for GitHub):  .\build-apk.ps1 -Edition free
+# Google Play (the free edition as its own app, app.enhancedtraining.play, "ETS Protocol"):  .\build-apk.ps1 -Edition play
+#   makes ETS-play-<version>.aab signed with the Play upload key in signing\play-upload.* (made the first time),
+#   for uploading in Play Console. Google re-signs what phones download (Play App Signing).
 #   scripts\make-edition.mjs builds each edition from the same source into dist-www\ (the folder Capacitor packages)
 param(
-  [ValidateSet('premium','free')][string]$Edition = 'free',
+  [ValidateSet('premium','free','play')][string]$Edition = 'free',
   # -Install: after a good build, offer to install it on a phone plugged in by USB (BUILD-APK.bat passes this;
   # the release script doesn't, so releases never stop to ask)
   [switch]$Install
@@ -19,7 +22,8 @@ try {
   # versionCode comes from the version number, so a newer version always installs over an older one
   # (and Android refuses to put an older free version over a newer premium one, which protects the data).
   $vc = 100000000 + [int]$matches[1] * 1000000 + [int]$matches[2] * 1000 + [int]$matches[3]
-  $outApk = if ($Edition -eq 'free') { "ETS-free-$version.apk" } else { 'ETS.apk' }
+  $play = $Edition -eq 'play'
+  $outApk = if ($play) { "ETS-play-$version.aab" } elseif ($Edition -eq 'free') { "ETS-free-$version.apk" } else { 'ETS.apk' }
   Write-Host "Version $version ($Edition), versionCode $vc"
 
   # --- Java: Gradle 8.14 needs JDK 17-24. Use a private JDK 21 in .tools\ if the installed one doesn't fit ---
@@ -104,7 +108,8 @@ try {
   Write-Host "`n== $Edition edition web app =="
   node scripts/make-edition.mjs check
   if ($LASTEXITCODE -ne 0) { throw "edition check failed" }
-  node scripts/make-edition.mjs web $Edition www dist-www --version $version
+  if ($play) { node scripts/make-edition.mjs web free www dist-www --version $version --store play }
+  else { node scripts/make-edition.mjs web $Edition www dist-www --version $version }
   if ($LASTEXITCODE -ne 0) { throw "making the $Edition web app failed" }
 
   if (-not (Test-Path android)) {
@@ -116,7 +121,10 @@ try {
   # notification icon
   New-Item -ItemType Directory -Force android\app\src\main\res\drawable | Out-Null
   # notification icons: syringe (injections), dumbbell (training), heart (health)
-  Copy-Item android-extras\res\drawable\ic_stat_*.xml android\app\src\main\res\drawable\ -Force
+  Copy-Item android-extras\res\drawable\*.xml android\app\src\main\res\drawable\ -Force
+  # the home-screen widget's layout (its info file goes with res\xml below)
+  New-Item -ItemType Directory -Force android\app\src\main\res\layout | Out-Null
+  Copy-Item android-extras\res\layout\*.xml android\app\src\main\res\layout\ -Force
 
   # AndroidManifest.xml comes whole from android-extras\AndroidManifest.premium.xml (written by make-edition below):
   # reminder permissions, no Android cloud backup, and Documents backups on Android 9-10 are all set there
@@ -135,8 +143,29 @@ try {
   # The free edition built from the public source has no signing folder: it is signed with this
   # PC's own Android debug key and installs as a separate copy (the key is used where it is, not
   # copied into .\signing\).
+  # Google Play: a separate upload key (Play keeps the real app signing key). Made here the first time; the passwords
+  # go to keytool through environment variables, never on a command line or in the log.
+  $playProps = Join-Path $PSScriptRoot 'signing\play-upload.properties'
+  if ($play -and -not (Test-Path $playProps)) {
+    New-Item -ItemType Directory -Force signing | Out-Null
+    $playKs = Join-Path $PSScriptRoot 'signing\play-upload.jks'
+    if (Test-Path $playKs) { throw "signing\play-upload.jks exists but signing\play-upload.properties doesn't. Restore both from your backup (making a new upload key needs a reset request in Play Console)." }
+    Write-Host "`nNo Google Play upload key yet: making one in signing\play-upload.jks." -ForegroundColor Yellow
+    $sec = Read-Host 'Choose a password for the upload key (at least 6 characters; save it in your password manager)' -AsSecureString
+    $pw = [Runtime.InteropServices.Marshal]::PtrToStringAuto([Runtime.InteropServices.Marshal]::SecureStringToBSTR($sec))
+    if ($pw.Length -lt 6) { throw "The upload key password must be at least 6 characters." }
+    $env:ETS_PLAY_PW = $pw
+    try {
+      & "$env:JAVA_HOME\bin\keytool.exe" -genkeypair -keystore $playKs -storetype PKCS12 -alias upload -keyalg RSA -keysize 4096 -validity 10000 -dname 'CN=ETS Protocol upload key' -storepass:env ETS_PLAY_PW -keypass:env ETS_PLAY_PW
+      if ($LASTEXITCODE -ne 0) { throw "keytool couldn't make the upload key" }
+    } finally { Remove-Item Env:ETS_PLAY_PW -ErrorAction SilentlyContinue }
+    "storeFile=$($playKs -replace '\\','/')`r`nstorePassword=$pw`r`nkeyAlias=upload`r`nkeyPassword=$pw" | Set-Content $playProps
+    Write-Host "Made the upload key. BACK UP the signing folder: Play only accepts updates signed with this key." -ForegroundColor Yellow
+  }
   $ks = Join-Path $PSScriptRoot 'signing\injection-tracker.keystore'
-  if (-not (Test-Path $ks)) {
+  if ($play) {
+    # the Play build signs with the upload key above, so the original key isn't needed here
+  } elseif (-not (Test-Path $ks)) {
     if ($Edition -ne 'free') {
       throw "The signing key is missing: $ks. Restore the signing folder from your backup and build again. (Building with any other key makes an APK that can't install over the app already on phones, so the build stopped.)"
     }
@@ -146,7 +175,7 @@ try {
   }
   New-Item -ItemType Directory -Force signing | Out-Null
   $props = Join-Path $PSScriptRoot 'signing\keystore.properties'
-  if (-not (Test-Path $props)) {
+  if (-not $play -and -not (Test-Path $props)) {
     "storeFile=$($ks -replace '\\','/')`r`nstorePassword=android`r`nkeyAlias=androiddebugkey`r`nkeyPassword=android" | Set-Content $props
   }
   $gradleFile = 'android\app\build.gradle'
@@ -157,7 +186,7 @@ try {
     signingConfigs {
         release {
             def p = new Properties()
-            p.load(new FileInputStream(rootProject.file('../signing/keystore.properties')))
+            p.load(new FileInputStream(rootProject.file(System.getenv('ETS_SIGNING_PROPS') ?: '../signing/keystore.properties')))
             storeFile file(p['storeFile'])
             storePassword p['storePassword']
             keyAlias p['keyAlias']
@@ -172,6 +201,9 @@ try {
     $g = $g -replace '(?m)^(\s*)buildTypes \{', "$block`r`n`$1buildTypes {"
     $g = $g -replace '(?m)(release \{\s*\r?\n\s*minifyEnabled false)', "`$1`r`n            signingConfig signingConfigs.release"
   }
+  # an android\ folder made before Google Play builds reads only keystore.properties: let it read the one this build picks
+  $g = $g.Replace("rootProject.file('../signing/keystore.properties')", "rootProject.file(System.getenv('ETS_SIGNING_PROPS') ?: '../signing/keystore.properties')")
+  if ($play) { $env:ETS_SIGNING_PROPS = '../signing/play-upload.properties' } else { Remove-Item Env:ETS_SIGNING_PROPS -ErrorAction SilentlyContinue }
   $g = $g -replace 'versionCode \d+', "versionCode $vc"
   $g = $g -replace 'versionName "[^"]*"', ('versionName "' + $version + '"')
   Set-Content $gradleFile $g -NoNewline
@@ -189,7 +221,8 @@ try {
   New-Item -ItemType Directory -Force android\app\src\main\res\xml | Out-Null
   Copy-Item android-extras\res\xml\*.xml android\app\src\main\res\xml\ -Force
 
-  # native plugins, MainActivity and manifest for this edition (the free app has no health, Bluetooth or GPS permissions)
+  # native plugins, MainActivity and manifest for this edition (the free app has no health, Bluetooth or GPS permissions;
+  # play also sets the package id app.enhancedtraining.play and the name ETS Protocol, and the others set them back)
   node scripts/make-edition.mjs android $Edition
   if ($LASTEXITCODE -ne 0) { throw "making the $Edition Android project failed" }
 
@@ -197,6 +230,21 @@ try {
   npx cap sync android
   if ($LASTEXITCODE -ne 0) { throw "cap sync failed" }
 
+  if ($play) {
+    Write-Host "`n== gradle bundleRelease (Google Play) =="
+    Push-Location android
+    .\gradlew.bat --stop | Out-Null
+    .\gradlew.bat bundleRelease --no-daemon
+    $code = $LASTEXITCODE
+    # Android lint: a report to read before uploading (it doesn't stop the build)
+    if ($code -eq 0) { .\gradlew.bat lintRelease --no-daemon | Out-Null; Write-Host "Lint report: android\app\build\reports\lint-results-release.html" }
+    Pop-Location
+    Remove-Item Env:ETS_SIGNING_PROPS -ErrorAction SilentlyContinue
+    if ($code -ne 0) { throw "Gradle build failed" }
+    Copy-Item 'android\app\build\outputs\bundle\release\app-release.aab' $outApk -Force
+    Write-Host "`nBUILD OK -> $PSScriptRoot\$outApk (Google Play $version). Upload it in Play Console." -ForegroundColor Green
+    return
+  }
   Write-Host "`n== gradle assembleRelease =="
   Push-Location android
   .\gradlew.bat --stop | Out-Null
@@ -253,7 +301,7 @@ try {
 
 # --- Optional: install on a phone plugged in by USB (needs USB debugging on) ---------------
 # Kept outside the build: a failed install never marks the build as failed.
-if ($Install -and -not $buildFailed) {
+if ($Install -and -not $buildFailed -and $Edition -ne 'play') {
   $ErrorActionPreference = 'Continue'
   $adb = Join-Path $sdk 'platform-tools\adb.exe'
   if (-not (Test-Path $adb)) {
