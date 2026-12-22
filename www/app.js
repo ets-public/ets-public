@@ -92,7 +92,7 @@ const LAB_PRESETS = [
 const STORE_KEY = 'inj-data-v2';
 
 /* ================= State ================= */
-let db = { compounds:[], logs:[], labs:[], checkins:[], programmes:[], measures:[], weights:[], supplies:[], health:{days:{}}, exercises:[], templates:[], workouts:[], activeWorkout:null, settings:{} };
+let db = { compounds:[], logs:[], labs:[], checkins:[], programmes:[], measures:[], weights:[], bps:[], supplies:[], health:{days:{}}, exercises:[], templates:[], workouts:[], activeWorkout:null, settings:{} };
 const DEFAULT_SETTINGS = { reminders:false, morning:'08:00', night:'21:00', lowStockDoses:3, leadDays:14, currency:'$', autoBackup:true, lastBackupAt:null, lastBackupFile:null, lastBackupError:null, lockEnabled:false, lockAfter:0, privateNotifs:true, secureScreen:false, launcherShare:false, launcherNames:false };
 const ui = {
   tab:'today', mode:'inj', lastTab:{inj:'today', train:'workout', health:'hoverview'}, hMetric:null, hRange:30, histFilter:'all', calMonth:null, calSel:null, draft:null, tplEdit:null,
@@ -294,6 +294,7 @@ function cleanCollections(d){
   d.programmes = normaliseProgrammes(d.programmes);
   d.measures = normaliseMeasures(d.measures);
   d.weights = normaliseWeights(d.weights);
+  d.bps = normaliseBps(d.bps);
   d.supplies = normaliseSupplies(d.supplies);
   if(!isObj(d.settings)) d.settings = {};
   return d;
@@ -363,7 +364,16 @@ function widgetData(){
   const items = [];
   db.compounds.filter(c=>!c.archived && inProtocol(c) && hasSchedule(c)).forEach(c=>{
     const st = statusFor(c); if(st.paused || st.finished) return;
-    timeline(c, today, addDays(today, 21)).forEach(t=>items.push({k: ymd(t.day), time: slotTime(c, t), name: c.name, open: t.status==='due' || t.status==='missed' || t.status==='planned'}));
+    // the draw for each dose; the site only for the next one (the ones after depend on where that goes)
+    let first = true;
+    timeline(c, today, addDays(today, 21)).forEach(t=>{
+      const open = t.status==='due' || t.status==='missed' || t.status==='planned';
+      let how = '';
+      if(names && open && c.strength > 0){ const mg = doseOn(c, t.day), v = mg > 0 ? mg/c.strength : 0;
+        if(v) how = isOral(c) ? takeText(c, v) : unitsText(c, v, true).replace(/ \([^)]*\)$/, '') + (first ? ' · ' + __v(suggestSite(c.route, c)) : '');
+        first = false; }
+      items.push({k: ymd(t.day), time: slotTime(c, t), name: __v(c.name), how, open});
+    });
   });
   const dow = d => DOW[parseYmd(d).getDay()];
   const timeW = x => x==='night' ? __('night') : __('morning');
@@ -376,7 +386,7 @@ function widgetData(){
     if(open.length){
       head = __`${open.length} ${__p(open.length, 'dose', 'doses')} due today`;
       const times = [...new Set(open.map(x=>x.time))];
-      sub = names ? open.map(x=>x.name).join(' · ') : times.length > 1 ? __('Morning and night') : times[0]==='night' ? __('Tonight') : __('This morning');
+      sub = names ? open.map(x=>x.how && open.length <= 2 ? `${x.name} · ${x.how}` : x.name).join(', ') : times.length > 1 ? __('Morning and night') : times[0]==='night' ? __('Tonight') : __('This morning');
     } else { head = mine.length ? __('All done for today') : __('Nothing due today'); sub = nextText; }
     days.push({d: k, head, sub});
   }
@@ -400,10 +410,20 @@ function launcherPublish(){
   rawSet(LAUNCHER_KEY, json);
 }
 
+/* Set when the saved log couldn't be read at start-up: 'copy' = the phone's second copy was used instead, 'damaged' =
+   neither could be, so the app opened empty (the damaged text is kept under badLog.key). Today says so and offers a
+   restore; nothing is written over the log until something is changed or restored. */
+let badLog = null;
 async function load(){
   let raw = await rawGet(STORE_KEY);
   let data = null;
-  try{ data = raw ? JSON.parse(raw) : null; }catch(e){ data = null; try{ await rawSet(STORE_KEY + '-unreadable-' + Date.now(), raw); }catch(x){} }  // keep a copy rather than overwrite it
+  try{ data = raw ? JSON.parse(raw) : null; }catch(e){
+    data = null; const key = STORE_KEY + '-unreadable-' + Date.now();
+    try{ await rawSet(key, raw); }catch(x){}                        // keep a copy rather than overwrite it
+    badLog = {kind:'damaged', key};
+    // in the Android app every save goes to two places: if the first is damaged, the second may be whole
+    if(isNative){ try{ const b = JSON.parse(localStorage.getItem(STORE_KEY)); if(isObj(b) && Array.isArray(b.logs)){ data = b; badLog = {kind:'copy', key}; } }catch(x){} }
+  }
   if(!isObj(data)) data = {};
   data = cleanCollections(cleanData(data));
   db.compounds = Array.isArray(data.compounds) ? data.compounds : [];
@@ -413,6 +433,7 @@ async function load(){
   db.programmes = data.programmes || [];
   db.measures = data.measures || [];
   db.weights = data.weights || [];
+  db.bps = data.bps || [];
   db.supplies = data.supplies || [];
   db.health = data.health && typeof data.health.days==='object' ? data.health : {days:{}};
   db.exercises = Array.isArray(data.exercises) ? data.exercises : [];
@@ -1369,6 +1390,8 @@ function notifCardHtml(){
     </div>
     <div class="switch-row" style="border-top:1px solid var(--hair)"><div><div class="list-title">${__`The evening before`}</div><div class="list-sub">${__`Also remind you at your night time the day before each injection`}</div></div>
       <label class="switch"><input type="checkbox" id="setRemEve" ${s.remindEve?'checked':''} ${isNative?'':'disabled'} aria-label="${__`Remind the evening before an injection`}"><span></span></label></div>
+    <div class="switch-row" style="border-top:1px solid var(--hair)"><div><div class="list-title">${__`Remind me again`}</div><div class="list-sub">${__`Two hours later, if the dose still isn’t logged`}</div></div>
+      <label class="switch"><input type="checkbox" id="setRemAgain" ${s.remindAgain?'checked':''} ${isNative?'':'disabled'} aria-label="${__`Remind me again if a dose isn’t logged`}"><span></span></label></div>
     <div class="switch-row" style="border-top:1px solid var(--hair)"><div><div class="list-title">${__`Private reminders`}</div><div class="list-sub">${__`Say "Reminder" without compound names or doses`}</div></div>
       <label class="switch"><input type="checkbox" id="setPrivNotif" ${s.privateNotifs?'checked':''} aria-label="${__`Private reminders`}"><span></span></label></div>
     <div class="switch-row" style="border-top:1px solid var(--hair)"><div><div class="list-title">${__`Stock and planning`}</div><div class="list-sub">${__`When to reorder, stock about to expire${''}`}</div></div>
@@ -1582,8 +1605,30 @@ function syringeSvg(c, volMl, alert){
 }
 /* Shown on the first screen and in About, in every edition (Google Play asks health apps to say it). */
 const NOT_ADVICE = __('ETS is a tracker, not medical advice. Talk to your doctor about your treatment.');
+function badLogHtml(){
+  if(!badLog) return '';
+  const copy = badLog.kind==='copy';
+  return `<div class="alert" id="badLog"><span class="alert-code">${copy ? __`LOG RECOVERED` : __`YOUR LOG COULDN’T BE OPENED`}</span>
+    <div>${copy ? __`The saved log was damaged, so the app opened its second copy. Check that your last few doses are there. If something is missing, restore your newest backup.`
+      : __`The saved log is damaged, so the app started empty. Nothing has been deleted: the damaged file is kept. Restore your newest backup to get your log back${isNative ? __(' (look in Documents/ETS or your Google Drive)') : ''}.`}</div>
+    <div class="foot-btns">${copy ? `<button class="btn btn-outline" data-action="badlog-ok">${__`It’s all there`}</button>` : `<button class="btn btn-outline" data-action="badlog-share">${__`Save the damaged file`}</button>`}<button class="btn" data-action="import">${__`Restore a backup`}</button></div></div>`;
+}
+/* The first screen of a new install: what to do first, how to bring an existing log over, and what happens to the data. */
+function welcomeHtml(){
+  const step = (act, title, sub, main) => `<button type="button" class="wel-row${main ? ' main' : ''}" data-action="${act}"><span><b>${title}</b><small>${sub}</small></span><svg class="chev" viewBox="0 0 24 24" width="20" height="20" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true"><path d="M9 6l6 6-6 6"/></svg></button>`;
+  return `<div class="card welcome"><h3>${__`Set up in about a minute`}</h3>
+      <p class="small muted">${__`Add what you take and how often. The app works out what’s due, how much to draw, which site is next and when to reorder.`}</p>
+      ${step('compound-add', __`Add your first compound`, __`An injection, a tablet, a gel or a supplement`, true)}
+      ${step('import', __`Restore a backup`, __`Moving from another phone, or from the ${webApp() ? __('Android app') : __('web app')}`)}
+      ${step('dose-import', __`Import from another app`, __`A spreadsheet (CSV) of your past doses`)}
+    </div>
+    <div class="card welcome-notes"><div class="kv"><span>${__`Your data`}</span><span>${webApp() ? __('Stays in this browser') : __('Stays on this phone')}</span></div>
+      <div class="kv"><span>${__`Account`}</span><span>${__`None needed`}</span></div>${''}</div>
+    <p class="small muted" style="margin:10px 2px">${escV(NOT_ADVICE)}</p>`;
+}
 function renderToday(){
-  const webTop = webInstallHtml();
+  const webTop = webInstallHtml() + badLogHtml();
+  if(!db.compounds.length && !db.logs.length) return webTop + welcomeHtml();
   if(!db.compounds.some(inProtocol)){
     return webTop + `<div class="card"><div class="empty">${__`Nothing in your protocol yet.${db.compounds.length ? __(' Things you keep for later are in the Stock tab.') : ''}`}<br><br>
       <button class="btn" data-action="compound-add">${__`Add a compound`}</button></div></div><p class="small muted" style="margin:10px 2px">${escV(NOT_ADVICE)}</p>`;
@@ -2289,6 +2334,8 @@ const SEARCH_FEATURES = [
   {id:'weekly', t:__('Weekly report'), w:__('Health › Weekly'), k:'week summary adherence volume review', p:'health', go:{m:'health', tab:'hweek'}},
   {id:'body', t:__('Body profile'), w:__('Health › Body'), k:'height age sex profile bmi body', p:'health', go:{m:'health', tab:'hbody'}},
   {id:'weighin', t:__('Weigh in'), w:__('Health › Body'), k:'weight scale bodyweight weigh log kg lb', p:'health', go:{m:'health', tab:'hbody', act:'weight-log'}},
+  {id:'bp', t:__('Blood pressure'), w:__('Health › Body'), k:'bp systolic diastolic cuff monitor hypertension pulse mmhg', p:'health', go:{m:'health', tab:'hbody', act:'bp-log'}},
+  {id:'warmup', t:__('Warm-up sets and plates'), w:__('Training › Workout › ⋯ on an exercise'), k:'warm up warmup plate calculator bar barbell loading ramp', p:'train', go:{m:'train', tab:'workout', act:'warmup-open'}},
   {id:'weighthist', t:__('Weight history'), w:__('Health › Body'), k:'weight trend chart bodyweight scale graph', p:'health', go:{m:'health', tab:'hbody', act:'weight-history'}},
   {id:'measure', t:__('Body measurements'), w:__('Health › Body'), k:'waist chest arms tape measure circumference', p:'health', go:{m:'health', tab:'hbody', act:'meas-add'}},
   {id:'photobooth', t:__('Photo booth: progress photos that line up'), w:__('Health › Body'), k:'camera take progress photo booth ghost outline overlay same pose line up level timer hands free front side back check-in physique', p:'health', go:{m:'health', tab:'hbody', act:'photo-booth'}},
@@ -2313,6 +2360,8 @@ const SEARCH_FEATURES = [
   {id:'backup', t:__('Back up and restore'), w:__('Setup › App settings › Backup'), k:'backup restore export save transfer new phone copy data', go:{tab:'app', label:__('Backup')}},
   {id:'autobackup', t:__('Daily automatic backup'), w:__('Setup › App settings › Backup'), k:'auto backup automatic daily documents', on:'native', go:{tab:'app', sel:'#setAutoBackup'}},
   {id:'bkpass', t:__('Backup password'), w:__('Setup › App settings › Backup'), k:'encrypt encryption password protect backup', go:{tab:'app', act:'backup-pass'}},
+  {id:'schedpreview', t:__('See a schedule before changing it'), w:__('Protocol › Setup › a compound'), k:'preview compare schedule frequency split dose levels peak trough what if', go:{m:'inj', tab:'setup'}},
+  {id:'remindagain', t:__('Remind me again'), w:__('Setup › App settings'), k:'second reminder repeat nag missed not logged follow up', on:'native', go:{tab:'app', sel:'#setRemAgain'}},
   {id:'restore', t:__('Restore a backup'), w:__('Setup › App settings › Backup'), k:'restore import backup new phone', go:{tab:'app', act:'import'}},
   {id:'gdrive', t:__('Google Drive backups'), w:__('Setup › App settings'), k:'google drive cloud backup sign in account', on:'native', go:{tab:'app', label:__('Google')}},
   {id:'usage', t:__('Anonymous usage count'), w:__('Setup › App settings'), k:'usage statistics analytics privacy tracking turn off', go:{tab:'app', sel:'#setUsage'}},
@@ -2574,6 +2623,7 @@ function demoData(){
       {id:'demoD3', name:'Vitamin D3', form:'oral', piece:'softgel', supplement:true, strength:5000, unit:'iu', route:'Oral', schedule:{type:'interval', every:1, start:ymd(start)}, time:'morning', dosePerInj:5000, hlChecked:true},
     ],
     logs, labs, checkins, weights, health, exercises:ex, templates, workouts, activities,
+    bps: Array.from({length:12}, (_, i)=>({id:'db'+i, at: new Date(+addDays(today, -(i*5+1)) + 7.5*3600e3).toISOString(), sys: 122 + Math.round(rnd()*9), dia: 74 + Math.round(rnd()*7), pulse: 58 + Math.round(rnd()*8)})),
     measures:[{id:'dm1', date:ymd(addDays(today,-56)), waist:88, chest:106, arm:38.5}, {id:'dm2', date:ymd(addDays(today,-28)), waist:87, chest:107, arm:39}, {id:'dm3', date:ymd(addDays(today,-3)), waist:86, chest:108, arm:39.5}],
     settings:{mode:'inj', checkin:true, currency:'$', wUnit:'kg', lastBackupAt:new Date().toISOString(), installHintOff:true, calNudgeOff:true, trSeeded:true, tplSeeded:true},
   };
@@ -2933,6 +2983,48 @@ function bindSeg(id, onChange){
 }
 const segVal = id => { const a = document.querySelector(`#${id} .opt.active`); return a ? a.dataset.v : null; };
 
+/* ---------- Schedule preview ----------
+   Editing a dose or schedule shows what it does to the estimated amount in your body, next to carrying on as now, from
+   your own logged doses. Only arithmetic on the user's own numbers: it never suggests a change or says which is better. */
+function planCurve(c, now, end, times){
+  const kern = levelKernel(c), past = db.logs.filter(l=>l.compoundId===c.id && !l.skipped && l.dose>0 && +new Date(l.date) <= now).map(l=>({t:+new Date(l.date), mg:l.dose}));
+  const todayDone = db.logs.some(l=>l.compoundId===c.id && ymd(l.date)===ymd(now)), plan = [];
+  occurrences(c, new Date(now), new Date(end)).forEach(d=>{
+    if(todayDone && ymd(d)===ymd(now)) return;
+    const mg = doseOn(c, d); if(!(mg > 0)) return;
+    (perDay(c)===2 ? ['morning','night'] : [c.time==='night' ? 'night' : 'morning']).forEach(s=>{ const [h, m] = hm(s==='night' ? db.settings.night : db.settings.morning), at = new Date(d); at.setHours(h, m, 0, 0); plan.push({t: Math.max(+at, now), mg}); });
+  });
+  const all = past.concat(plan), at = x => all.reduce((v, d)=>d.t <= x ? v + kern(d.mg, x - d.t) : v, 0);
+  const ts = new Set(times); plan.forEach(d=>{ if(d.t < end){ ts.add(d.t - 1); ts.add(d.t); } });
+  return {pts: [...ts].sort((a,b)=>a-b).map(x=>({t:x, v:at(x)})), n: plan.length};
+}
+function planCompare(cur, next){
+  if(!hasLevels(cur) || !hasLevels(next) || !hasSchedule(next)) return null;
+  const now = Date.now(), longest = Math.max(...levelParts(next).map(p=>p.hl));
+  const days = Math.round(Math.min(182, Math.max(56, longest*7))), end = now + days*DAY, times = Array.from({length:161}, (_, i)=>now + (end-now)*i/160);
+  const A = planCurve(cur, now, end, times), B = planCurve(next, now, end, times);
+  // "once it settles": the last part of the range, long enough to hold a whole gap between doses on either schedule
+  const gap = c => c.schedule && c.schedule.type==='interval' ? c.schedule.every : 7, tail = end - Math.max(14, 2*gap(cur), 2*gap(next))*DAY;
+  const range = X => { const v = X.pts.filter(p=>p.t >= tail).map(p=>p.v); return X.n && v.length ? [Math.min(...v), Math.max(...v)] : null; };
+  const week = c => perWeek(c) * (doseOn(c, new Date(end)) || 0);
+  return {A, B, now, end, days, a: range(A), b: range(B), wa: week(cur), wb: week(next)};
+}
+function planHtml(cur, next){
+  const P = planCompare(cur, next); if(!P || !P.b) return '';
+  const W = 320, H = 128, L = 34, R = 4, T = 8, B = 18, vs = P.A.pts.concat(P.B.pts).map(p=>p.v), u = next.unit;
+  // the swing between doses is what's being compared, so the scale starts near the lowest point (labelled) rather than at 0
+  const top = Math.max(1e-9, ...vs), low = Math.min(...vs), step = niceMax(Math.max(top - low, top*0.05)/2), hi = Math.ceil(top/step)*step, lo = Math.floor(low/step)*step;
+  const x = q => round(L + (q-P.now)/(P.end-P.now)*(W-L-R), 1), y = v => round(T + (hi - v)/(hi - lo)*(H-T-B), 1), lab = v => fmtEst(v, u).replace(/ [^\d\s]+$/, ''), line = (X, cls) => `<polyline class="${cls}" points="${X.pts.map(p=>`${x(p.t)},${y(p.v)}`).join(' ')}"/>`;
+  const rng = r => r ? `${fmtEst(r[0], u).replace(/ [^\d\s]+$/, '')}–${fmtEst(r[1], u)}` : '—';
+  return `<div class="card plan-prev"><div class="list-title">${__`What this changes`}</div>
+    <svg class="w-svg" viewBox="0 0 ${W} ${H}" role="img" aria-label="${esc(__`Estimated amount over the next ${Math.round(P.days/7)} weeks: ${rng(P.a)} as now, ${rng(P.b)} with the change`)}">
+      ${[hi, (hi+lo)/2, lo].map(v=>`<line class="w-axis" x1="${L}" x2="${W-R}" y1="${y(v)}" y2="${y(v)}"/><text x="${L-5}" y="${y(v)+3}" text-anchor="end">${escV(lab(v))}</text>`).join('')}${line(P.A, 'pp-a')}${line(P.B, 'pp-b')}
+      <text x="${L}" y="${H-4}">${__`Today`}</text><text x="${W-R}" y="${H-4}" text-anchor="end">${escV(fmtShort(P.end))}</text></svg>
+    <table class="pp-t"><thead><tr><th></th><th><i class="pp-ka"></i>${__`As now`}</th><th><i class="pp-kb"></i>${__`With the change`}</th></tr></thead><tbody>
+      <tr><td>${__`A week`}</td><td>${P.wa ? escV(fmtAmt(P.wa, u)) : '—'}</td><td>${escV(fmtAmt(P.wb, u))}</td></tr>
+      <tr><td>${__`In your body, once it settles`}</td><td>${escV(rng(P.a))}</td><td>${escV(rng(P.b))}</td></tr></tbody></table>
+    <p class="small muted" style="margin:8px 0 0">${__`An estimate from your logged doses and the half-life, not a blood level. Talk to your doctor before changing your treatment.`}</p></div>`;
+}
 /* ---------- Compound sheet ---------- */
 function openCompoundSheet(id, opts={}){
   const ex = id ? db.compounds.find(c=>c.id===id) : null;
@@ -3000,6 +3092,7 @@ function openCompoundSheet(id, opts={}){
         <div class="field"><label for="cStart">${__`First dose on`}</label><input id="cStart" type="date" value="${esc(sch.start || ymd(new Date()))}"></div>
       </div>
     </div>
+    ${ex ? '<div id="cPlan" aria-live="polite" hidden></div>' : ''}
     <div class="field"><span class="field-label">${__`How long`}</span>${segHtml('cCycle',[['ongoing',__('Ongoing')],['cycle',__('Set a cycle')]], c.cycle?'cycle':'ongoing')}</div>
     <div id="cycleBox" ${c.cycle?'':'hidden'}>
       ${ex && cycleState(ex) && cycleState(ex).state==='done' ? `<div class="calc" style="margin-bottom:12px">${__`The last cycle finished on ${escV(fmtDate(parseYmd(cycleState(ex).lastDay)))}.`} <button type="button" class="btn btn-outline" style="margin-top:8px; width:100%" data-action="cycle-next" data-id="${esc(ex.id)}">${__`Start the next cycle`}</button></div>` : ''}
@@ -3302,6 +3395,25 @@ function openCompoundSheet(id, opts={}){
 
   // dose history (edited locally, applied on save)
   let hist = ex ? (ex.doseHistory||[]).map(e=>({...e})) : [];
+  // the preview: shown once the dose or schedule differs from what's saved
+  let planT = null;
+  const planDraw = ()=>{
+    const box = f('cPlan'); if(!box) return;
+    const show = h => { box.innerHTML = h; box.hidden = !h; };
+    if(ex.stockOnly || f('cStockOnly').checked || !hasLevels(ex) || okUnit(unit)!==okUnit(ex.unit) || segVal('cForm')!==ex.form) return show('');
+    const d = num(f('cDose').value), sc = formSchedule(), pd = timesADay();
+    if(!(d > 0) || (sc.type==='interval' ? !(sc.every >= 1 && sc.every <= 365 && okYmd(sc.start)) : !sc.days.length)) return show('');
+    const mg = toMg(d, unit), key = s => s.type==='interval' ? `i${+s.every}|${s.start}` : 'w' + [...(s.days||[])].map(Number).sort().join('');
+    const sameDose = round(fromMg(ex.dosePerInj||0, unit), 3) === round(d, 3);
+    if(sameDose && key(sc)===key(ex.schedule||{}) && pd===perDay(ex)) return show('');
+    const from = f('cDoseFrom') && okYmd(f('cDoseFrom').value) ? f('cDoseFrom').value : ymd(new Date());
+    const next = {...ex, schedule: sc, perDay: pd, time: segVal('cTime'), dosePerInj: mg, doseHistory: sameDose ? hist : hist.filter(e=>e.from!==from).concat([{from, dose:mg}])};
+    show(planHtml(ex, next));
+  };
+  if(ex){
+    const later = ()=>{ clearTimeout(planT); planT = setTimeout(()=>{ if(f('cPlan')) planDraw(); }, 200); };
+    f('protoBox').addEventListener('input', later); f('protoBox').addEventListener('click', later); f('oralBox').addEventListener('click', later);
+  }
   const renderHist = ()=>{
     const box = f('doseHist'); if(!box) return;
     const rows = hist.slice().sort((a,b)=>a.from<b.from?1:-1);
@@ -3725,6 +3837,16 @@ function normaliseWeights(list){
   (Array.isArray(list) ? list : []).filter(isObj).forEach(x=>{ const kg = +x.kg; if(okYmd(x.date) && kg>=20 && kg<=400) byDay.set(x.date, {date:x.date, kg:round(kg, 2)}); });
   return [...byDay.values()].sort((a,b)=>a.date<b.date?-1:1).slice(-20000);
 }
+/* Blood pressure readings from a home cuff: [{id, at (ISO), sys, dia, pulse|null}], several a day allowed. A record
+   only: the app shows the numbers and their averages and never says what they mean. */
+function normaliseBps(list){
+  const seen = new Set();
+  return (Array.isArray(list) ? list : []).filter(x=>isObj(x) && validDate(x.at)).map(x=>({
+      id: typeof x.id==='string' && /^[\w.:-]{1,80}$/.test(x.id) ? x.id : uid(), at: new Date(x.at).toISOString(),
+      sys: Math.round(+x.sys), dia: Math.round(+x.dia), pulse: +x.pulse >= 25 && +x.pulse <= 250 ? Math.round(+x.pulse) : null}))
+    .filter(x=>bpOk(x.sys, x.dia) && !seen.has(x.id) && seen.add(x.id)).sort((a,b)=>a.at<b.at?-1:1).slice(-20000);
+}
+const bpOk = (s, d) => s >= 60 && s <= 280 && d >= 30 && d <= 180 && s > d;
 const weightOn = k => (db.weights||[]).find(x=>x.date===k) || null;
 function setWeight(k, kg){ db.weights = normaliseWeights((db.weights||[]).filter(x=>x.date!==k).concat(kg!=null ? [{date:k, kg}] : [])); }
 const KG_LB = 2.20462262;
@@ -3886,7 +4008,7 @@ function feelSvg(){
    doses around it. Over 4 weeks, 12 weeks or a year. It's a record: no goal, no verdict on the change. */
 const W_RANGES = [[28, __('4 weeks')], [84, __('12 weeks')], [365, __('1 year')]];
 function weightViewHtml(){
-  const days = W_RANGES.some(([d])=>d===ui.wRange) ? ui.wRange : 84;
+  const days = W_RANGES.some(([d])=>d===ui.hwRange) ? ui.hwRange : 84;
   const today = dayStart(new Date()), start = addDays(today, -(days-1)), sk = ymd(start);
   const ws = (db.weights||[]).filter(w=>w.date >= sk);
   const comp = ui.histFilter && ui.histFilter!=='all' && ui.histFilter!=='removed' ? db.compounds.find(c=>c.id===ui.histFilter) : null;
@@ -4530,7 +4652,7 @@ function parseBackup(text){
   return {compounds, logs: Array.isArray(logs)?logs:[], activeWorkout: d.activeWorkout && Array.isArray(d.activeWorkout.items) ? d.activeWorkout : null,
     labs: Array.isArray(d.labs)?d.labs:[], health: isObj(raw.health) && isObj(raw.health.days) ? d.health : null,
     exercises: Array.isArray(d.exercises)?d.exercises:[], templates: Array.isArray(d.templates)?d.templates:[], workouts: Array.isArray(d.workouts)?d.workouts:[],
-    activities: Array.isArray(d.activities)?d.activities:[], checkins: d.checkins || [], programmes: d.programmes || [], measures: d.measures || [], weights: d.weights || [], supplies: d.supplies || [], assistant: isObj(d.assistant) ? d.assistant : null, settings: d.settings||{}, exportedAt: validDate(d.exportedAt) ? d.exportedAt : null,
+    activities: Array.isArray(d.activities)?d.activities:[], checkins: d.checkins || [], programmes: d.programmes || [], measures: d.measures || [], weights: d.weights || [], bps: d.bps || [], supplies: d.supplies || [], assistant: isObj(d.assistant) ? d.assistant : null, settings: d.settings||{}, exportedAt: validDate(d.exportedAt) ? d.exportedAt : null,
     photos: Array.isArray(raw.photos) ? raw.photos.filter(x=>isObj(x) && typeof x.id === 'string' && okYmd(x.date) && typeof x.jpg === 'string') : []};
 }
 function backupSummary(p){
@@ -4813,6 +4935,19 @@ async function exportDoseCsv(){
   const a = document.createElement('a'); a.href = URL.createObjectURL(new Blob([text], {type:'text/csv'})); a.download = name;
   document.body.appendChild(a); a.click(); setTimeout(()=>{ URL.revokeObjectURL(a.href); a.remove(); }, 1000);
 }
+/* hand a text file to the share sheet (Android), a save dialog (web app) or a download */
+async function shareTextFile(name, text){
+  const FS = plugin('Filesystem'), Share = plugin('Share');
+  if(FS && Share){
+    const r = await FS.writeFile({path:name, data:text, directory:'CACHE', encoding:'utf8'});
+    suppressLockOnce();
+    try{ await Share.share({title:name, files:[r.uri], dialogTitle:__('Save or send the file')}); }catch(e){ if(!String(e && e.message).match(/cancel/i)) throw e; }
+    return;
+  }
+  if(webApp()){ await webSaveFile(new Blob([text], {type:'text/plain'}), name, name); return; }
+  const a = document.createElement('a'); a.href = URL.createObjectURL(new Blob([text], {type:'text/plain'})); a.download = name;
+  document.body.appendChild(a); a.click(); setTimeout(()=>{ URL.revokeObjectURL(a.href); a.remove(); }, 1000);
+}
 async function snapshotInfo(){ try{ const r = await rawGet(SNAP_KEY); if(!r) return null; const o = JSON.parse(r); return o && o.data ? o : null; }catch(e){ return null; } }
 async function undoSnapshot(){
   const o = await snapshotInfo(); if(!o) return toast(__('Nothing to undo.'));
@@ -4822,8 +4957,8 @@ async function undoSnapshot(){
 }
 /* Replace everything with a parsed backup. Settings that belong to this phone (lock, reminders, band, Google account…) stay. */
 function applyBackup(parsed){
-  takeSnapshot('restore');
-  db.compounds = parsed.compounds; db.logs = parsed.logs; db.labs = parsed.labs; db.checkins = parsed.checkins || []; db.programmes = parsed.programmes || []; db.measures = parsed.measures || []; db.weights = parsed.weights || []; db.supplies = parsed.supplies || []; db.health = parsed.health || {days:{}};
+  takeSnapshot('restore'); badLog = null;
+  db.compounds = parsed.compounds; db.logs = parsed.logs; db.labs = parsed.labs; db.checkins = parsed.checkins || []; db.programmes = parsed.programmes || []; db.measures = parsed.measures || []; db.weights = parsed.weights || []; db.bps = parsed.bps || []; db.supplies = parsed.supplies || []; db.health = parsed.health || {days:{}};
   db.exercises = parsed.exercises; db.templates = parsed.templates; db.workouts = parsed.workouts; db.activities = parsed.activities; db.assistant = parsed.assistant || null;
   
   db.activeActivity = null; db.activeWorkout = parsed.activeWorkout; ui.draft = null; ui.tplEdit = null; ui.mode = 'inj';
@@ -4907,6 +5042,7 @@ async function gdSignOut(){
 async function gdBackup(manual, force){
   const G = gdPlugin(), c = gdCfg();
   if(!G || !c.email || gd.busy) return false;
+  if(!manual && badLog && badLog.kind==='damaged') return false;
   if(!manual && !force && (c.auto===false || (c.lastAt && Date.now() - new Date(c.lastAt) < 20*3600e3))) return false;
   gd.busy = true; if(manual) render();
   try{
@@ -5126,14 +5262,15 @@ function openReportSheet(){
       <label class="switch-row"><span>${__`Notes on doses`}</span><span class="switch"><input type="checkbox" id="rNotes" ${s.reportNotes?'checked':''}><span></span></span></label>
       ${(db.checkins||[]).length ? `<label class="switch-row"><span>${__`How I felt (check-ins)`}</span><span class="switch"><input type="checkbox" id="rFeel" ${s.reportFeel!==false?'checked':''}><span></span></span></label>` : ''}
       ${''}
+      ${''}
     </div>
     <div class="sheet-actions"><button class="btn btn-block" id="rGo">${__`Create PDF`}</button><div class="form-err" id="rErr" role="alert" style="margin-top:6px; min-height:0"></div></div>
     `);
   bindSeg('rPeriod', ()=>{});
   $('#rGo').addEventListener('click', async ()=>{
     const btn = $('#rGo'), err = $('#rErr'); err.textContent = '';
-    const opts = { months: +segVal('rPeriod'), name: $('#rName').value.trim(), charts: $('#rCharts').checked, log: $('#rLog').checked, notes: $('#rNotes').checked, health: !!($('#rHealth') && $('#rHealth').checked), feel: !!($('#rFeel') && $('#rFeel').checked) };
-    Object.assign(db.settings, {reportMonths:opts.months, reportName:opts.name, reportCharts:opts.charts, reportLog:opts.log, reportNotes:opts.notes, reportHealth:opts.health, ...($('#rFeel') ? {reportFeel:opts.feel} : {})});
+    const opts = { months: +segVal('rPeriod'), name: $('#rName').value.trim(), charts: $('#rCharts').checked, log: $('#rLog').checked, notes: $('#rNotes').checked, health: !!($('#rHealth') && $('#rHealth').checked), feel: !!($('#rFeel') && $('#rFeel').checked), bp: !!($('#rBp') && $('#rBp').checked) };
+    Object.assign(db.settings, {reportMonths:opts.months, reportName:opts.name, reportCharts:opts.charts, reportLog:opts.log, reportNotes:opts.notes, reportHealth:opts.health, ...($('#rFeel') ? {reportFeel:opts.feel} : {}), ...($('#rBp') ? {reportBp:opts.bp} : {})});
     save();
     btn.disabled = true; btn.textContent = __('Creating…');
     try{
@@ -5450,6 +5587,7 @@ function scheduleAutoBackup(){ clearTimeout(backupTimer); backupTimer = setTimeo
 async function autoBackup(force, photos){
   const FS = plugin('Filesystem'); if(!FS) return false;
   if(!force && !db.settings.autoBackup) return false;
+  if(!force && badLog && badLog.kind==='damaged') return false;      // don't replace a good backup with a log that started empty
   if(!db.compounds.length && !db.logs.length && !db.labs.length && !(db.workouts||[]).length && !(db.activities||[]).length && !(db.weights||[]).length && !Object.keys((db.health&&db.health.days)||{}).length) return false;
   const name = `ets-backup-${ymd(new Date())}${photos ? '-photos' : ''}.json`;
   let data;
@@ -5500,11 +5638,16 @@ let lastRemSig = null;
    so the native cancel + reschedule only happens when one of these actually changed. */
 function reminderSig(){
   const s = db.settings, since = ymd(addDays(new Date(), -70));
-  return JSON.stringify([ymd(new Date()), s.reminders, s.remindEve, s.morning, s.night, s.privateNotifs, db.compounds, s.planNotifs, s.checkin, s.checkinRemind, s.leadDays,
+  // the phone's time zone too: on a trip "8 am" has to become 8 am there, and the alarms are set for fixed moments
+  return JSON.stringify([ymd(new Date()), new Date().getTimezoneOffset(), s.reminders, s.remindEve, s.remindAgain, s.morning, s.night, s.privateNotifs, db.compounds, s.planNotifs, s.checkin, s.checkinRemind, s.leadDays,
     s.labPlan, s.labPlanFrom, (db.checkins||[]).slice(-15).map(x=>x.date), db.labs.length && labTests().length ? +labTests()[labTests().length-1].at : 0,
     db.logs.filter(l=>ymd(l.date) >= since).map(l=>[l.compoundId, l.date, !!l.skipped])]);
 }
-async function doScheduleReminders(force){
+/* One at a time: two overlapping runs could cancel and set each other's alarms, leaving a reminder for a dose just logged. */
+let remRun = Promise.resolve();
+function doScheduleReminders(force){ return remRun = remRun.then(()=>scheduleRemindersNow(force), ()=>scheduleRemindersNow(force)); }
+const AGAIN_H = 2;          // "Remind me again": this many hours after the reminder, if the dose still isn't logged
+async function scheduleRemindersNow(force){
   const LN = plugin('LocalNotifications'); if(!LN) return;
   const sig = reminderSig();
   if(!force && sig === lastRemSig) return;
@@ -5523,7 +5666,7 @@ async function doScheduleReminders(force){
     const plan = plannerEvents();
     if(!db.settings.reminders && !plan.length) return;
     const now = new Date(), today = dayStart(now), until = addDays(today, 60);
-    const groups = {};
+    const groups = {}, again = !!db.settings.remindAgain, againAt = at => new Date(+at + AGAIN_H*3600e3);
     if(db.settings.reminders) db.compounds.forEach(c=>{
       if(!hasSchedule(c)) return;
       timeline(c, today, until).forEach(t=>{
@@ -5531,7 +5674,7 @@ async function doScheduleReminders(force){
         const tm = slotTime(c, t);
         const [h,m] = hm(tm==='night' ? db.settings.night : db.settings.morning);
         const at = new Date(t.day); at.setHours(h,m,0,0);
-        if(at <= now) return;
+        if(at <= now && !(again && againAt(at) > now)) return;      // its reminder has gone off; the second one may still be to come
         const key = `${ymd(t.day)}|${tm}`;
         const g = (groups[key] = groups[key] || {at, items:[], ids:[], supp:0});
         const dd = doseOn(c, t.day);
@@ -5549,7 +5692,7 @@ async function doScheduleReminders(force){
       if(at <= now) return;
       const e = (eve[d] = eve[d] || {at, items:[]}); g.inj.forEach(x=>{ if(!e.items.includes(x)) e.items.push(x); });
     });
-    const notifications = Object.entries(groups).map(([key, g])=>{
+    const notifications = Object.entries(groups).filter(([, g])=>g.at > now).map(([key, g])=>{
       const [d, time] = key.split('|');
       return {
         id: (Number(d.replace(/-/g,''))*10 + (time==='night'?1:0)) % 2147483647,
@@ -5559,6 +5702,18 @@ async function doScheduleReminders(force){
         channelId: 'doses', smallIcon: 'ic_stat_injection',
         actionTypeId: 'DOSE', extra: {ids: g.ids, day: d, time}
       };
+    });
+    // logging (or skipping) the dose reschedules everything, which takes this one away. A month ahead is plenty, and keeps
+    // the total well under Android's limit of 500 alarms.
+    if(again) Object.entries(groups).forEach(([key, g])=>{
+      const [d, time] = key.split('|'); if(!g.items.length || parseYmd(d) > addDays(today, 30)) return;   // not for supplements alone
+      notifications.push({
+        id: (Number(d.replace(/-/g,''))*10 + (time==='night' ? 4 : 3)) % 2147483647,
+        title: db.settings.privateNotifs ? __('Reminder') : __('Not logged yet'),
+        body: db.settings.privateNotifs ? __('Something from earlier isn’t logged yet. Tap to open.') : g.items.join(' · '),
+        schedule: {at: againAt(g.at), allowWhileIdle: true}, channelId: 'doses', smallIcon: 'ic_stat_injection',
+        actionTypeId: 'DOSE', extra: {ids: g.ids, day: d, time, again: true}
+      });
     });
     Object.entries(eve).forEach(([d, e])=>notifications.push({
       id: (Number(d.replace(/-/g,''))*10 + 2) % 2147483647,
@@ -5768,7 +5923,7 @@ document.addEventListener('click', e=>{
     case 'cal-sel': ui.calSel = a.dataset.d; { const d=parseYmd(ui.calSel); if(d.getMonth()!==ui.calMonth.getMonth()) ui.calMonth = new Date(d.getFullYear(), d.getMonth(), 1); } render(); break;
     case 'hist-filter': ui.histFilter = a.dataset.f; render(); break;
     case 'hist-view': ui.histView = a.dataset.v; render(); $('#main').scrollTop = 0; break;
-    case 'w-range': ui.wRange = +a.dataset.d; render(); break;
+    case 'w-range': ui.hwRange = +a.dataset.d; render(); break;
     case 'site-open': openSiteSheet(a.dataset.s); break;
     case 'site-heat': ui.siteHeat = a.dataset.v === '1'; render(); break;
     
@@ -5780,6 +5935,9 @@ document.addEventListener('click', e=>{
     
     case 'export': exportBackup(); break;
     case 'import': openImport(); break;
+    case 'badlog-ok': badLog = null; render(); break;
+    case 'badlog-share': rawGet(badLog.key).then(x=>shareTextFile('ets-damaged-log.txt', x || '')).catch(()=>toast(__('Couldn’t save the file. Try again.'))); break;
+    
     case 'dose-import': openDoseImport(); break;
     case 'dose-export': exportDoseCsv(); break;
     case 'rem-test': testNotification(); break;
@@ -5882,6 +6040,7 @@ document.addEventListener('change', e=>{
   else if(t.id==='setUsage'){ db.settings.usageStats = t.checked; db.settings.usageNoticeDone = true; if(!t.checked) delete db.settings.usage; save(); if(t.checked) setTimeout(usageTick, 500); }
   else if(t.id==='setWUnit'){ db.settings.wUnit = t.value; save(); render(); }
   else if(t.id==='setCiRem'){ db.settings.checkinRemind = t.checked; save(); if(t.checked) askNotifPermission(); toast(t.checked ? __('Check-in reminder at your night time') : __('Check-in reminder off')); }
+  else if(t.id==='setRemAgain'){ db.settings.remindAgain = t.checked; save(); toast(t.checked ? (db.settings.reminders ? __('You’ll be reminded once more if a dose isn’t logged') : __('Turn on dose reminders too: this one comes with them')) : __('One reminder per dose')); }
   else if(t.id==='setRemEve'){ db.settings.remindEve = t.checked; save(); toast(t.checked ? (db.settings.reminders ? __('You\u2019ll also be reminded the evening before each injection') : __('Turn on dose reminders too: this one comes with them')) : __('No reminder the evening before')); }
   else if(t.id==='setPlanNotif'){ db.settings.planNotifs = t.checked; save(); if(t.checked) askNotifPermission(); }
   else if(t.id==='setLead'){ const n = parseInt(t.value,10); if(n>=0 && n<=120){ db.settings.leadDays = n; save(); } else t.value = leadDays(); }
@@ -6060,12 +6219,12 @@ load().then(async ()=>{
   
   setTimeout(()=>gdBackup(false), 6000);
   
-  rawSet(STORE_KEY, JSON.stringify(db)); // persist any migration
+  if(!badLog || badLog.kind==='copy') rawSet(STORE_KEY, JSON.stringify(db)); // persist any migration (never an empty log over a damaged one)
   launcherPublish(); widgetPublish();
 });
 
 // expose for debugging in dev tools
 // test hook: only in development builds (build-info.js says version "dev"), never in a release
-if(BUILD.version === 'dev') window.__injtrack = { get db(){ return db; }, cycleState, addDays, ymd, gdBackup, timeline, statusFor, occurrences, handleNotificationAction, quickLog, buildReport, loadJsPdf, reportData, I18N, parseDoseCsv, doseCsvText, unitsText, scaleFor, plannedVol, levelSeries, hlText, usageTick, lockState: ()=>({locked:lock.locked, shell:lock.shell, suppressUntil:lock.suppressUntil}), suppressLockOnce,
+if(BUILD.version === 'dev') window.__injtrack = { get db(){ return db; }, cycleState, addDays, ymd, gdBackup, planCompare, timeline, statusFor, occurrences, handleNotificationAction, quickLog, buildReport, loadJsPdf, reportData, I18N, parseDoseCsv, doseCsvText, unitsText, scaleFor, plannedVol, levelSeries, hlText, usageTick, lockState: ()=>({locked:lock.locked, shell:lock.shell, suppressUntil:lock.suppressUntil}), suppressLockOnce,
    };
 })();

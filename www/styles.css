@@ -221,6 +221,9 @@ main{flex:1; overflow-y:auto; overflow-x:hidden; padding:16px 16px 28px; -webkit
 .list-item{display:flex; align-items:center; gap:8px; padding:12px 0; min-height:56px;}
 .list-item + .list-item{border-top:1px solid var(--hair);}
 .list-main{flex:1; min-width:0;}
+/* a list fills its card: the first and last rows' own padding overlaps the card's, so more fits on a screen */
+.card > .list-item:first-child{margin-top:-10px;}
+.card > .list-item:last-child{margin-bottom:-10px;}
 .list-title{font-weight:600;}
 .list-sub{color:var(--muted); font-size:0.8rem; margin-top:2px;}
 .list-sub.mono{font-family:var(--mono); font-size:11px; letter-spacing:0;}
@@ -1172,3 +1175,31 @@ input[readonly]{background:var(--grid); color:var(--muted);}
 .ch-more{min-height:40px;}
 /* a link inside a sentence keeps its place in the line but is easier to hit */
 p a, .small a, .hint a{padding:12px 0;}
+
+/* first screen of a new install */
+.welcome h3{margin:0 0 4px;}
+.welcome > p{margin:0 0 14px;}
+.wel-row{display:flex; width:100%; align-items:center; gap:12px; text-align:left; min-height:64px; padding:12px 14px; margin-top:8px; background:transparent; color:var(--text); border:1px solid var(--line); font:inherit; cursor:pointer;}
+.wel-row > span{flex:1; min-width:0;}
+.wel-row b{display:block; font-weight:600;}
+.wel-row small{display:block; font-size:0.8rem; color:var(--muted); margin-top:2px;}
+.wel-row.main{background:var(--text); color:var(--card);}
+.wel-row.main small{color:inherit; opacity:.75;}
+.welcome-notes .kv:first-child{border-top:none; padding-top:0;}
+.welcome-notes .kv{align-items:center;}
+.welcome-notes .kv:last-child{border-bottom:none; padding-bottom:0;}
+/* small charts drawn as SVG: blood pressure, schedule preview */
+.w-svg text{font-family:var(--mono); font-size:9.5px; fill:var(--muted);}
+.w-svg .bp-dia{stroke:var(--muted);}
+.w-svg circle.bp-dia{fill:var(--muted); stroke:none;}
+.w-svg .pp-a, .w-svg .pp-b{fill:none; stroke-width:1.4; stroke-linejoin:round;}
+.w-svg .pp-a{stroke:var(--muted); stroke-dasharray:3 3;}
+.w-svg .pp-b{stroke:var(--signal); stroke-width:1.8;}
+.plan-prev{margin:4px 0 16px;}
+.pp-t{width:100%; border-collapse:collapse; margin-top:8px; font-size:0.85rem;}
+.pp-t th{font-weight:500; color:var(--muted); font-size:0.75rem; text-align:right; padding:4px 0 4px 8px; vertical-align:bottom;}
+.pp-t td{padding:8px 0 8px 8px; border-top:1px solid var(--hair); text-align:right; font-family:var(--mono);}
+.pp-t td:first-child, .pp-t th:first-child{text-align:left; padding-left:0; font-family:var(--sans); color:var(--muted);}
+.pp-ka, .pp-kb{display:inline-block; width:14px; height:0; border-top:2px dashed var(--muted); vertical-align:3px; margin-right:6px;}
+.pp-kb{border-top:2px solid var(--signal);}
+.wu-main{border-top:2px solid var(--line);}

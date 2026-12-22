@@ -2,6 +2,24 @@
 
 Every version, newest first. Training, blood tests and health need a licence; everything else is in the free edition.
 
+## 1.0.10 · 23 Dec 2026
+
+### Licence
+
+- blood pressure. Log readings from your home monitor, see the trend and average, and include them in the doctor report
+- warm-up sets and plates. See the climb to your working weight and what goes on each side of the bar
+
+### Both editions
+
+- See a change before you make it: edit a dose or schedule and the app shows the estimated amount in your body as now and with the change
+- Remind me again: one more reminder two hours later if a dose still isn't logged. Setup > App settings > Notifications. It's off until you turn it on
+- The home-screen widget shows how much to draw and the next site, when compound names are on
+- A new first screen: add a compound, restore a backup or import from another app
+- If the saved log is ever damaged, the app says so, opens its second copy on Android, and never replaces a good backup with an empty log
+- Reminders follow your phone's time zone as soon as you open the app after travelling
+- Fixed: a reminder could still arrive for a dose you had just logged
+- Lists fit more on the screen
+
 ## 1.0.9 · 7 Dec 2026
 
 ### Both editions

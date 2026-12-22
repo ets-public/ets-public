@@ -1,0 +1,4 @@
+• See a change before you make it: edit a dose or schedule and the app shows the estimated amount in your body as now and with the change
+• Remind me again: one more reminder two hours later if a dose still isn't logged. Setup > App settings > Notifications. It's off until you turn it on
+• The home-screen widget shows how much to draw and the next site, when compound names are on
+• More: https://enhancedtraining.app/changelog/
