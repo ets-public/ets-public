@@ -2,6 +2,23 @@
 
 Every version, newest first. Training, blood tests and health need a licence; everything else is in the free edition.
 
+## 1.0.11 · 23 Dec 2026
+
+### Licence
+
+- a run or walk being recorded is safer if the phone closes the app part way through
+- watch data. When there are too many readings to load, the newest are kept instead of the oldest
+
+### Both editions
+
+- Fixed: if the saved log was damaged, the app could write over it and start backing up an almost empty log a few seconds later. The warning and the pause on backups now stay until you restore a backup or start fresh
+- Fixed: the schedule preview showed the wrong settled range for schedules with a cycle, a planned pause or a long gap between doses. If you used it in 1.0.10, look again
+- Fixed: a mistyped dose, such as one with extra zeros, saved without a question and could slow the app right down. The app now asks you to check it first
+- Fixed: deleting a dose that was bigger than what was left in the vial put too much back in stock
+- Fixed: restoring a backup could turn on compound names in the home-screen widget
+- When you log a dose, the app shows if you already logged that compound that day
+- Updated the library that makes the doctor report, to fix known security problems in it
+
 ## 1.0.10 · 23 Dec 2026
 
 ### Licence

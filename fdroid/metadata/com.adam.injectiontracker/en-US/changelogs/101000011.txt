@@ -1,0 +1,3 @@
+• Fixed: if the saved log was damaged, the app could write over it and start backing up an almost empty log a few seconds later. The warning and the pause on backups now stay until you restore a backup or start fresh
+• Fixed: the schedule preview showed the wrong settled range for schedules with a cycle, a planned pause or a long gap between doses. If you used it in 1.0.10, look again
+• More: https://enhancedtraining.app/changelog/

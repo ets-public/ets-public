@@ -199,6 +199,17 @@ const sU = c => __v(c && c.unit==='iu' ? 'IU' : 'mg');
 /* one limit for every strength and powder amount (mg or IU per mL, per tablet or per vial), wherever it's entered */
 const MAX_STRENGTH = 1000000;
 const TOO_LARGE = __('That\u2019s too large. Check the number and the unit.');
+/* A slip of the finger (an extra zero, mg for mcg) shows up as an amount nobody could take in one go. Over 10 mL in one
+   injection, or 100 pieces at once, is said out loud and needs a second tap; over ten times that isn't saved. This is
+   only about what fits in a syringe or a hand: it says nothing about what dose is right. */
+function doseSlip(c, vol){
+  if(!(vol > 0)) return null;
+  const oral = isOral(c), max = oral ? 100 : 10;
+  if(vol <= max) return null;
+  const what = oral ? takeText(c, vol) : __`${round(vol,1)} mL`;
+  return vol > max*10 ? {block:true, text: __`That works out as ${what} at once, so something’s mistyped. Check the dose, the unit and the strength.`}
+    : {text: __`That works out as ${what} at once. Check the dose, the unit and the strength. If it’s right, tap save again.`};
+}
 const strengthText = c => isOral(c) ? __`${fmtAmt(c.strength, c.unit)} per ${pieceW(c, 1)}` : __`${round(c.strength,3)} ${sU(c)}/mL${c && c.blend ? __(' blend') : ''}`;
 /* a blend: several compounds in one vial. c.blend = [{name, amt, halfLife?}], amt in mg/mL for an oil and mg in the
    vial for a powder; the strength (or powder) is their total, so each part's share of any dose is amt / total. */
@@ -246,7 +257,7 @@ function drawText(volMl, c){
 /* ================= Data hygiene =================
    Everything loaded from storage or a backup goes through cleanData() first, so a crafted backup can't smuggle
    markup into number fields, break ids, pollute prototypes or crash the app with nulls. */
-const NUM_KEYS = new Set(['strength','dosePerInj','dose','volumeMl','powderMg','waterMl','halfLife','amt','every','sizeMl','remainingMl',
+const NUM_KEYS = new Set(['strength','dosePerInj','dose','volumeMl','took','powderMg','waterMl','halfLife','amt','every','sizeMl','remainingMl',
   'w','r','tr','reps','restSec','distanceM','elapsedSec','movingSec','elevGainM','avg','max','min','lowStockDoses','lockAfter','inc',
   'durMin','heightCm','weightKg','bodyFat','price','leadDays','alertLow','alertHigh','everyWeeks','waist','chest','arm','thigh','hips','neck','calf','kg','activity','hrMax','kcal','steps','lat','lon','alt','acc','dosesLeft','seg','pausedMs']);
 const ID_KEYS = new Set(['id','compoundId','exId','wid','templateId','chartCompound']);
@@ -324,10 +335,10 @@ let _hdCache = null;     // watch data with your own weigh-ins merged in; cleare
 function save(){
   _setsCache = null; _hdCache = null; _tlCache.clear(); _tlFull.clear(); _loadMap = null; _logIdx = null; _labTestsCache = null;
   clearTimeout(saveTimer);
-  saveTimer = setTimeout(()=>{ rawSet(STORE_KEY, JSON.stringify(db)); scheduleReminders(); scheduleAutoBackup(); launcherPublish(); widgetPublish(); }, 120);
+  saveTimer = setTimeout(()=>{ persist(); scheduleReminders(); scheduleAutoBackup(); launcherPublish(); widgetPublish(); }, 120);
 }
 /* write without triggering reminders/backup again (used by the backup itself) */
-function persistQuiet(){ rawSet(STORE_KEY, JSON.stringify(db)); }
+function persistQuiet(){ persist(); }
 
 /* ================= Home-screen launcher bridge ================= */
 /* The companion launcher shows a "today" card from this summary. Native side: LauncherSummaryProvider reads it
@@ -414,16 +425,24 @@ function launcherPublish(){
    neither could be, so the app opened empty (the damaged text is kept under badLog.key). Today says so and offers a
    restore; nothing is written over the log until something is changed or restored. */
 let badLog = null;
+const BAD_KEY = 'ets-badlog';          // remembers it between launches, until a backup is restored or you choose to start fresh
+function clearBadLog(){ badLog = null; rawSet(BAD_KEY, ''); }
+const logEmpty = () => !['compounds','logs','labs','checkins','workouts','activities','weights','bps','measures','supplies'].some(k=>(db[k]||[]).length) && !db.activeWorkout;
+/* write the log, except when that would put an empty one over a damaged one (background saves run within seconds of opening) */
+function persist(){ if(badLog && badLog.kind==='damaged' && logEmpty()) return Promise.resolve(); return rawSet(STORE_KEY, JSON.stringify(db)); }
 async function load(){
   let raw = await rawGet(STORE_KEY);
   let data = null;
   try{ data = raw ? JSON.parse(raw) : null; }catch(e){
-    data = null; const key = STORE_KEY + '-unreadable-' + Date.now();
-    try{ await rawSet(key, raw); }catch(x){}                        // keep a copy rather than overwrite it
+    data = null; let key = null;
+    try{ const was = JSON.parse(await rawGet(BAD_KEY) || 'null'); if(was && await rawGet(was.key) === raw) key = was.key; }catch(x){}   // the same damage as last time: one copy is enough
+    if(!key){ key = STORE_KEY + '-unreadable-' + Date.now(); try{ await rawSet(key, raw); }catch(x){} }                       // keep a copy rather than overwrite it
     badLog = {kind:'damaged', key};
     // in the Android app every save goes to two places: if the first is damaged, the second may be whole
     if(isNative){ try{ const b = JSON.parse(localStorage.getItem(STORE_KEY)); if(isObj(b) && Array.isArray(b.logs)){ data = b; badLog = {kind:'copy', key}; } }catch(x){} }
+    if(badLog.kind==='damaged') rawSet(BAD_KEY, JSON.stringify(badLog));
   }
+  if(!badLog){ try{ const was = JSON.parse(await rawGet(BAD_KEY) || 'null'); if(isObj(was) && was.kind==='damaged' && typeof was.key==='string') badLog = was; }catch(x){} }
   if(!isObj(data)) data = {};
   data = cleanCollections(cleanData(data));
   db.compounds = Array.isArray(data.compounds) ? data.compounds : [];
@@ -865,9 +884,15 @@ function adjustStock(compoundId, deltaMl, when){
   const c = db.compounds.find(c=>c.id===compoundId);
   if(!c || !c.vial || !(c.vial.sizeMl>0) || !isFinite(deltaMl)) return;
   if(!fromOpenVial(c, when)) return;
-  const rem = (c.vial.remainingMl ?? c.vial.sizeMl) + deltaMl;
-  c.vial.remainingMl = Math.max(0, Math.min(c.vial.sizeMl, round(rem, 3)));
+  const was = c.vial.remainingMl ?? c.vial.sizeMl;
+  c.vial.remainingMl = Math.max(0, Math.min(c.vial.sizeMl, round(was + deltaMl, 3)));
+  return was - c.vial.remainingMl;           // what really came out
 }
+/* A dose bigger than what was left empties the vial: the log keeps what really came out (took), so deleting or editing
+   it puts that back and not more. */
+function takeDose(l){ const got = adjustStock(l.compoundId, -(l.volumeMl||0), l.date); if(got!=null && got < (l.volumeMl||0) - 0.0015) l.took = round(Math.max(0, got), 3); else delete l.took; }
+const tookOf = l => l.took!=null && +l.took >= 0 ? +l.took : (l.volumeMl||0);
+function putDoseBack(l){ adjustStock(l.compoundId, tookOf(l), l.date); }
 /* What a dose came out of and went in with, kept on the log so a site reaction can be traced back later: the open
    vial's (or bottle's) batch, and the syringe and needle set on the compound when it was logged. */
 function logStamp(c, when){
@@ -1589,10 +1614,11 @@ function syringeSvg(c, volMl, alert){
   const minor = sc.units ? (sc.max<=50 ? 1 : 2) : (sc.max<=1 ? 0.02 : sc.max<=3 ? 0.1 : 0.2);
   const major = sc.units ? (sc.max<=50 ? 5 : 10) : (sc.max<=1 ? 0.1 : sc.max<=3 ? 0.5 : 1);
   let ticks = '';
-  const n = Math.round(sc.max / minor);
+  let step = 1; while(sc.max / (minor*step) > 200) step *= 10;      // a huge number mustn't draw a million lines
+  const n = Math.round(sc.max / (minor*step));
   for(let i=0;i<=n;i++){
-    const v = i*minor, x = (v/sc.max*W).toFixed(1);
-    const isMajor = Math.abs(v/major - Math.round(v/major)) < 1e-6;
+    const v = i*minor*step, x = (v/sc.max*W).toFixed(1);
+    const isMajor = Math.abs(v/(major*step) - Math.round(v/(major*step))) < 1e-6;
     ticks += `<line class="tick" x1="${x}" y1="30" x2="${x}" y2="${isMajor?42:35}"></line>`;
   }
   const labels = [0, sc.max/2, sc.max].map((v,i)=>`<text x="${(v/sc.max*W).toFixed(1)}" y="56" text-anchor="${['start','middle','end'][i]}">${sc.units ? Math.round(v) : __n(round(v,2))}${i===2 ? (sc.units ? __` U · ${sc.label}` : __(' mL')) : ''}</text>`).join('');
@@ -1610,8 +1636,8 @@ function badLogHtml(){
   const copy = badLog.kind==='copy';
   return `<div class="alert" id="badLog"><span class="alert-code">${copy ? __`LOG RECOVERED` : __`YOUR LOG COULDN’T BE OPENED`}</span>
     <div>${copy ? __`The saved log was damaged, so the app opened its second copy. Check that your last few doses are there. If something is missing, restore your newest backup.`
-      : __`The saved log is damaged, so the app started empty. Nothing has been deleted: the damaged file is kept. Restore your newest backup to get your log back${isNative ? __(' (look in Documents/ETS or your Google Drive)') : ''}.`}</div>
-    <div class="foot-btns">${copy ? `<button class="btn btn-outline" data-action="badlog-ok">${__`It’s all there`}</button>` : `<button class="btn btn-outline" data-action="badlog-share">${__`Save the damaged file`}</button>`}<button class="btn" data-action="import">${__`Restore a backup`}</button></div></div>`;
+      : __`The saved log is damaged, so the app started empty. Nothing has been deleted: the damaged file is kept. Restore your newest backup to get your log back${isNative ? __(' (look in Documents/ETS or your Google Drive)') : ''}. Until you do, automatic backups are paused so your good ones aren’t replaced.`}</div>
+    <div class="foot-btns">${copy ? `<button class="btn btn-outline" data-action="badlog-ok">${__`It’s all there`}</button>` : `<button class="btn btn-outline" data-action="badlog-fresh">${__`Start fresh`}</button><button class="btn btn-outline" data-action="badlog-share">${__`Save the damaged file`}</button>`}<button class="btn" data-action="import">${__`Restore a backup`}</button></div></div>`;
 }
 /* The first screen of a new install: what to do first, how to bring an existing log over, and what happens to the data. */
 function welcomeHtml(){
@@ -2986,7 +3012,8 @@ const segVal = id => { const a = document.querySelector(`#${id} .opt.active`); r
 /* ---------- Schedule preview ----------
    Editing a dose or schedule shows what it does to the estimated amount in your body, next to carrying on as now, from
    your own logged doses. Only arithmetic on the user's own numbers: it never suggests a change or says which is better. */
-function planCurve(c, now, end, times){
+/* from: only points from then on are worked out */
+function planCurve(c, now, end, times, from=now){
   const kern = levelKernel(c), past = db.logs.filter(l=>l.compoundId===c.id && !l.skipped && l.dose>0 && +new Date(l.date) <= now).map(l=>({t:+new Date(l.date), mg:l.dose}));
   const todayDone = db.logs.some(l=>l.compoundId===c.id && ymd(l.date)===ymd(now)), plan = [];
   occurrences(c, new Date(now), new Date(end)).forEach(d=>{
@@ -2995,19 +3022,22 @@ function planCurve(c, now, end, times){
     (perDay(c)===2 ? ['morning','night'] : [c.time==='night' ? 'night' : 'morning']).forEach(s=>{ const [h, m] = hm(s==='night' ? db.settings.night : db.settings.morning), at = new Date(d); at.setHours(h, m, 0, 0); plan.push({t: Math.max(+at, now), mg}); });
   });
   const all = past.concat(plan), at = x => all.reduce((v, d)=>d.t <= x ? v + kern(d.mg, x - d.t) : v, 0);
-  const ts = new Set(times); plan.forEach(d=>{ if(d.t < end){ ts.add(d.t - 1); ts.add(d.t); } });
+  const ts = new Set(times); plan.forEach(d=>{ if(d.t < end && d.t > from){ ts.add(d.t - 1); ts.add(d.t); } });
   return {pts: [...ts].sort((a,b)=>a-b).map(x=>({t:x, v:at(x)})), n: plan.length};
 }
 function planCompare(cur, next){
   if(!hasLevels(cur) || !hasLevels(next) || !hasSchedule(next)) return null;
-  const now = Date.now(), longest = Math.max(...levelParts(next).map(p=>p.hl));
+  const now = Date.now(), hl = c => Math.max(...levelParts(c).map(p=>p.hl)), longest = Math.max(hl(cur), hl(next));
   const days = Math.round(Math.min(182, Math.max(56, longest*7))), end = now + days*DAY, times = Array.from({length:161}, (_, i)=>now + (end-now)*i/160);
   const A = planCurve(cur, now, end, times), B = planCurve(next, now, end, times);
-  // "once it settles": the last part of the range, long enough to hold a whole gap between doses on either schedule
-  const gap = c => c.schedule && c.schedule.type==='interval' ? c.schedule.every : 7, tail = end - Math.max(14, 2*gap(cur), 2*gap(next))*DAY;
-  const range = X => { const v = X.pts.filter(p=>p.t >= tail).map(p=>p.v); return X.n && v.length ? [Math.min(...v), Math.max(...v)] : null; };
-  const week = c => perWeek(c) * (doseOn(c, new Date(end)) || 0);
-  return {A, B, now, end, days, a: range(A), b: range(B), wa: week(cur), wb: week(next)};
+  // "once it settles" is worked out on its own, 7 half-lives on (within 1%) over at least two gaps between doses, as if
+  // the schedule ran on: a cycle's end, a planned pause or a half-life longer than the chart would otherwise be read as
+  // the settled level
+  const gap = c => c.schedule && c.schedule.type==='interval' ? c.schedule.every : 7;
+  const s0 = now + Math.min(3000, Math.max(56, longest*7))*DAY, s1 = s0 + Math.max(14, 2*gap(cur), 2*gap(next))*DAY;
+  const range = c => { const X = planCurve({...c, cycle:null, periods:[], pauses:[], ongoingFrom:null}, now, s1, [s0, s1], s0), v = X.pts.map(p=>p.v); return X.n ? [Math.min(...v), Math.max(...v)] : null; };
+  const week = c => perWeek(c) * (doseOn(c, new Date(s1)) || 0);
+  return {A, B, now, end, days, a: hasSchedule(cur) ? range(cur) : null, b: range(next), wa: week(cur), wb: week(next)};
 }
 function planHtml(cur, next){
   const P = planCompare(cur, next); if(!P || !P.b) return '';
@@ -3022,7 +3052,7 @@ function planHtml(cur, next){
       <text x="${L}" y="${H-4}">${__`Today`}</text><text x="${W-R}" y="${H-4}" text-anchor="end">${escV(fmtShort(P.end))}</text></svg>
     <table class="pp-t"><thead><tr><th></th><th><i class="pp-ka"></i>${__`As now`}</th><th><i class="pp-kb"></i>${__`With the change`}</th></tr></thead><tbody>
       <tr><td>${__`A week`}</td><td>${P.wa ? escV(fmtAmt(P.wa, u)) : '—'}</td><td>${escV(fmtAmt(P.wb, u))}</td></tr>
-      <tr><td>${__`In your body, once it settles`}</td><td>${escV(rng(P.a))}</td><td>${escV(rng(P.b))}</td></tr></tbody></table>
+      <tr><td>${next.cycle || cur.cycle ? __`In your body, if it ran long enough to settle` : __`In your body, once it settles`}</td><td>${escV(rng(P.a))}</td><td>${escV(rng(P.b))}</td></tr></tbody></table>
     <p class="small muted" style="margin:8px 0 0">${__`An estimate from your logged doses and the half-life, not a blood level. Talk to your doctor before changing your treatment.`}</p></div>`;
 }
 /* ---------- Compound sheet ---------- */
@@ -3458,6 +3488,7 @@ function openCompoundSheet(id, opts={}){
     db.compounds = db.compounds.filter(x=>x.id!==ex.id); save(); closeSheet(); render(); toast(__('Compound removed. Its history is kept.'));
   }));
 
+  let slipOk = null;
   f('cSave').addEventListener('click', ()=>{
     const err = f('cErr'); err.textContent = '';
     const name = nameTyped(f('cName').value);
@@ -3485,6 +3516,8 @@ function openCompoundSheet(id, opts={}){
     if(cycle && (schedule.type==='interval' || schedule.days.length) && !cycleDoses({schedule, cycle, pauses:[]}, cycle).length) return err.textContent = __('No doses fall inside this cycle. Check the start date and length.');
     if(!stockOnly && ex && ex.stockOnly && !(schedule.type==='interval' || schedule.days.length)) return err.textContent = __('Pick a schedule to start using it, or turn Stock only back on.');
     const doseIn = num(f('cDose').value);
+    const slip = stockOnly || !(doseIn > 0) ? null : doseSlip({form, piece: segVal('cPiece') || 'tablet'}, toMg(doseIn, unit)/s), slipKey = `${doseIn}|${unit}|${s}`;
+    if(slip && (slip.block || slipOk !== slipKey)){ slipOk = slipKey; return err.textContent = slip.text; }
     let barrel = f('cBarrel').value; if(barrel==='__custom') barrel = f('cBarrelCustom').value.trim();
     let needleG = f('cNeedle').value; if(needleG==='__custom') needleG = f('cNeedleCustom').value.trim().slice(0, 30);
     const vialSize = num(f('cVial').value), remain = num(f('cRemain').value);
@@ -3723,10 +3756,15 @@ function openLogSheet(opts={}){
       if(st){
         // the same rule as saving (adjustStock): only doses from the open vial change it
         const at = f('lDate') && f('lDate').value ? new Date(f('lDate').value) : new Date();
-        const prevVol = ex && ex.compoundId===cid && fromOpenVial(c, ex.date) ? (ex.volumeMl||0) : 0;
+        const prevVol = ex && ex.compoundId===cid && fromOpenVial(c, ex.date) ? tookOf(ex) : 0;
         const after = st.rem + prevVol - (fromOpenVial(c, at) ? v : 0), cw = contW(c);
         h += `${__`${cap1(cw)} after this: <b>${round(Math.max(0,after),2)} ${escV(volUnit(c, 2))}</b>${after<0?__` (more than is left — start a new ${cw} first)`:''}`}`;
       }
+    }
+    if(!ex && c){
+      // logging the same dose twice is an easy slip: say what's already there for that day
+      const k = String(f('lDate').value).slice(0, 10), had = db.logs.filter(l=>l.compoundId===cid && !l.skipped && ymd(l.date)===k);
+      if(had.length >= perDay(c)) h += `<div id="lHad" style="margin-top:8px"><b>${__`Already logged that day:`}</b> ${had.map(l=>`${escV(fmtAmt(l.dose, l.unit || c.unit))} ${escV(fmtTime(l.date))}`).join(', ')}</div>`;
     }
     f('lCalc').innerHTML = h;
   };
@@ -3741,10 +3779,11 @@ function openLogSheet(opts={}){
   
 
   if(ex) f('lDel').addEventListener('click', e=>armButton(e.currentTarget, __('Tap again to delete'), ()=>{
-    adjustStock(ex.compoundId, ex.volumeMl||0, ex.date); returnSupplies(ex);
+    putDoseBack(ex); returnSupplies(ex);
     db.logs = db.logs.filter(l=>l.id!==ex.id); save(); closeSheet(); render(); toast(__('Entry deleted'));
   }));
 
+  let slipOk = null;
   f('lSave').addEventListener('click', ()=>{
     const err = f('lErr'); err.textContent = '';
     const d = num(f('lDose').value);
@@ -3758,22 +3797,24 @@ function openLogSheet(opts={}){
     // an edited log keeps the strength of the vial it came from (the compound may have moved to a new strength since)
     const strength = ex && ex.compoundId===cid && ex.strength>0 ? ex.strength : (c ? c.strength : ex.strength);
     const vol = strength>0 ? mg/strength : null;
+    const slip = doseSlip(c || {form: ex && ex.piece ? 'oral' : 'oil', piece: ex && ex.piece}, vol), slipKey = `${cid}|${mg}`;
+    if(slip && (slip.block || slipOk !== slipKey)){ slipOk = slipKey; return err.textContent = slip.text; }
     const notes = f('lNotes').value.trim();
     if(ex){
-      adjustStock(ex.compoundId, ex.volumeMl||0, ex.date); // undo old
+      putDoseBack(ex); // undo old
       // moved to another compound: what it came out of is that compound's now
       if(c && ex.compoundId !== cid){ ['batch','barrel','needle'].forEach(k=>delete ex[k]); Object.assign(ex, logStamp(c, dt)); }
       Object.assign(ex, {compoundId:cid, compoundName: c?c.name:ex.compoundName, strength, unit, dose:mg, volumeMl:vol, date:dt.toISOString(), site, notes});
       if(react.size && site) ex.react = [...react]; else delete ex.react;
       delete ex.labFix;        // edited by hand: what's entered now is the record
       if(isOral(c)) ex.piece = c.piece || 'tablet'; else if(c) delete ex.piece;
-      adjustStock(cid, -(vol||0), ex.date);
+      takeDose(ex);
     } else {
       // a twice-daily dose logged for a particular morning or night (from the Calendar) keeps that slot
       const slot = (opts.slot===0 || opts.slot===1) && c && perDay(c)===2 && opts.day && ymd(new Date(+dt - 4*3600e3))===opts.day ? {slot:opts.slot} : {};
       const nl = {id:uid(), compoundId:cid, compoundName:c.name, strength, unit, dose:mg, volumeMl:vol, date:dt.toISOString(), site, notes, ...(isOral(c) ? {piece:c.piece||'tablet'} : {}), ...slot, ...logStamp(c, dt), ...(react.size && site ? {react:[...react]} : {})};
       db.logs.push(nl); useSupplies(nl);
-      adjustStock(cid, -(vol||0), dt);
+      takeDose(nl);
     }
     save(); closeSheet(); render(); haptic('success');
     toast(ex ? __('Entry updated') : __`Logged ${fmtAmt(mg, unit)} ${c?c.name:''}${site?' · '+site:''}`);
@@ -4957,13 +4998,13 @@ async function undoSnapshot(){
 }
 /* Replace everything with a parsed backup. Settings that belong to this phone (lock, reminders, band, Google account…) stay. */
 function applyBackup(parsed){
-  takeSnapshot('restore'); badLog = null;
+  takeSnapshot('restore'); clearBadLog();
   db.compounds = parsed.compounds; db.logs = parsed.logs; db.labs = parsed.labs; db.checkins = parsed.checkins || []; db.programmes = parsed.programmes || []; db.measures = parsed.measures || []; db.weights = parsed.weights || []; db.bps = parsed.bps || []; db.supplies = parsed.supplies || []; db.health = parsed.health || {days:{}};
   db.exercises = parsed.exercises; db.templates = parsed.templates; db.workouts = parsed.workouts; db.activities = parsed.activities; db.assistant = parsed.assistant || null;
   
   db.activeActivity = null; db.activeWorkout = parsed.activeWorkout; ui.draft = null; ui.tplEdit = null; ui.mode = 'inj';
   // these belong to this phone: privacy and security choices, its band, Google account, watch-data link, calendar export
-  const PHONE_KEYS = ['lockEnabled','lockAfter','autoBackup','lastBackupAt','lastBackupFile','lastBackupError','reminders','secureScreen','privateNotifs','launcherShare','launcherNames',
+  const PHONE_KEYS = ['lockEnabled','lockAfter','autoBackup','lastBackupAt','lastBackupFile','lastBackupError','reminders','secureScreen','privateNotifs','launcherShare','launcherNames','widgetNames','remindEve','remindAgain',
     'health','hr','gdrive','backupCrypto','purgePlainLocal','purgePlainDrive','calUntil','calSig','calCount','calNudgeOff','installHintOff','usage','usageStats','usageNoticeAt','usageNoticeDone'];
   const local = {}, seeded = !!db.settings.tplSeeded;
   PHONE_KEYS.forEach(k=>{ if(k in db.settings) local[k] = db.settings[k]; });
@@ -5492,7 +5533,7 @@ function buildReport(jsPDF, opts){
         columnStyles:{0:{fontStyle:'bold', cellWidth:38}, 1:{textColor:MUTED, cellWidth:18}, 2:{textColor:MUTED, cellWidth:22}},
         didParseCell: h=>{
           if(h.section!=='body') return;
-          if(h.row.index===0){ h.cell.styles.textColor = MUTED; h.cell.styles.fontStyle = 'italic'; h.cell.styles.fontSize = 7; }
+          if(h.row.index===0){ h.cell.styles.textColor = MUTED; h.cell.styles.fontStyle = PDF_FONT==='helvetica' ? 'italic' : 'normal'; h.cell.styles.fontSize = 7; }
           if(h.column.index>=3){ h.cell.styles.halign = 'right'; if([flagL('H'), flagL('L')].some(f=>String(h.cell.raw).endsWith(' ' + f))){ h.cell.styles.textColor = SIG; h.cell.styles.fontStyle = 'bold'; } }
           if(h.column.index>=1 && h.column.index<3) h.cell.styles.fontSize = 7.4;
         }});
@@ -5781,13 +5822,13 @@ function quickLog(ids, time){
     const site = isOral(c) ? null : suggestSite(c.route, c), vol = dose / c.strength;
     const log = {id:uid(), compoundId:c.id, compoundName:c.name, strength:c.strength, unit:c.unit, dose, volumeMl:vol, date:now.toISOString(), site, notes:'', ...(isOral(c) ? {piece:c.piece||'tablet'} : {}), ...logStamp(c),
       ...(perDay(c)===2 && (time==='morning' || time==='night') ? {slot: time==='night' ? 1 : 0} : {})};   // counts as the dose the reminder was for
-    db.logs.push(log); adjustStock(c.id, -vol); useSupplies(log); done.push(log);
+    db.logs.push(log); takeDose(log); useSupplies(log); done.push(log);
   });
   if(done.length) save();
   return {done, needInput};
 }
 function undoLogs(logs){
-  logs.forEach(l=>{ adjustStock(l.compoundId, l.volumeMl||0, l.date); returnSupplies(l); });
+  logs.forEach(l=>{ putDoseBack(l); returnSupplies(l); });
   const ids = new Set(logs.map(l=>l.id));
   db.logs = db.logs.filter(l=>!ids.has(l.id)); save(); render(); toast(__('Undone'));
 }
@@ -5935,7 +5976,8 @@ document.addEventListener('click', e=>{
     
     case 'export': exportBackup(); break;
     case 'import': openImport(); break;
-    case 'badlog-ok': badLog = null; render(); break;
+    case 'badlog-ok': clearBadLog(); render(); break;
+    case 'badlog-fresh': armButton(a, __('Tap again to start fresh'), ()=>{ clearBadLog(); save(); render(); toast(__('Starting fresh. Automatic backups are on again.')); }); break;
     case 'badlog-share': rawGet(badLog.key).then(x=>shareTextFile('ets-damaged-log.txt', x || '')).catch(()=>toast(__('Couldn’t save the file. Try again.'))); break;
     
     case 'dose-import': openDoseImport(); break;
@@ -6154,7 +6196,7 @@ function setLanguage(v){
   if(v==='en' || v==='ru') db.settings.lang = v; else delete db.settings.lang;
   const reload = I18N.setPref(langPref());
   clearTimeout(saveTimer);
-  Promise.resolve(rawSet(STORE_KEY, JSON.stringify(db))).then(()=>{
+  persist().then(()=>{
     if(!reload) return render();
     try{ sessionStorage.setItem('ets-open-app', '1'); }catch(e){}
     location.reload();
@@ -6219,7 +6261,7 @@ load().then(async ()=>{
   
   setTimeout(()=>gdBackup(false), 6000);
   
-  if(!badLog || badLog.kind==='copy') rawSet(STORE_KEY, JSON.stringify(db)); // persist any migration (never an empty log over a damaged one)
+  persist(); // any migration
   launcherPublish(); widgetPublish();
 });
 
